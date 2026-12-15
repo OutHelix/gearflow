@@ -189,6 +189,60 @@ class UpdatesTest(unittest.TestCase):
         self.assertNotIn("Summary", out.getvalue())
         self.assertNotIn("\033", out.getvalue() + err.getvalue())
 
+    def test_skip_major_hides_major_only_packages_in_text_and_json(self):
+        for json_output in (False, True):
+            for same_major_update in (False, True):
+                args = arguments(
+                    "update", "--skip-major", *(["--json"] if json_output else [])
+                )
+                results = [
+                    Result(
+                        "major-only",
+                        "1.0",
+                        "",
+                        status="MAJOR",
+                        same_major="1.0",
+                        newer_majors=[{"version": "2.0"}],
+                    )
+                ]
+                if same_major_update:
+                    results.append(
+                        Result(
+                            "both",
+                            "1.0",
+                            "",
+                            status="UPD",
+                            same_major="1.1",
+                            newer_majors=[{"version": "2.0"}],
+                        )
+                    )
+                packages = [{"name": r.name, "version": r.current} for r in results]
+                with (
+                    self.subTest(json=json_output, update=same_major_update),
+                    patch.object(updates, "load_rules", return_value={}),
+                    patch.object(
+                        updates, "package_list", return_value={"packages": packages}
+                    ),
+                    patch.object(
+                        updates, "package_results", return_value=(r for r in results)
+                    ),
+                    streams() as (out, err),
+                ):
+                    self.assertEqual(updates.main(args, parser()[1]["update"]), 0)
+                    self.assertNotIn("MAJOR=", err.getvalue())
+                    self.assertNotIn("major-only", out.getvalue())
+                    self.assertNotIn("2.0", out.getvalue())
+                    if json_output:
+                        rows = json.loads(out.getvalue())
+                        self.assertEqual(
+                            [row["name"] for row in rows],
+                            ["both"] if same_major_update else [],
+                        )
+                        if rows:
+                            self.assertEqual(rows[0]["newer_majors"], [])
+                    else:
+                        self.assertEqual("1.1" in out.getvalue(), same_major_update)
+
     def test_hidden_rows_still_count_and_errors_exit_two(self):
         args = arguments("update", "--updates-only", "--hide-skipped", "--no-color")
         package = {"name": "one", "version": "1.0"}

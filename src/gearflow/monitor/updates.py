@@ -205,6 +205,11 @@ def configure_parser(parser, config_namespace="repokeep"):
         help="hide OK results; keep updates and problems",
     )
     parser.add_argument(
+        "--skip-major",
+        action="store_true",
+        help="hide higher major versions and packages with only a major update",
+    )
+    parser.add_argument(
         "--hide-skipped",
         action="store_true",
         help="hide SKIP rows; keep their count in the summary",
@@ -593,6 +598,10 @@ def main(args, parser):
     try:
         for result in results:
             completed += 1
+            if args.skip_major and not args.vulnerable_only:
+                if result.status == "MAJOR":
+                    continue
+                result.newer_majors = []
             count[result.status] += 1
             matched += bool(result.vulnerabilities)
             if args.hide_skipped and result.status == "SKIP":
@@ -658,6 +667,8 @@ def main(args, parser):
     else:
         parts = [("Summary: ", None)]
         for status in ("UPD", "MAJOR", "OK", "SKIP", "WARN", "ERR"):
+            if status == "MAJOR" and args.skip_major:
+                continue
             if len(parts) > 1:
                 parts.append(("  |  ", "90"))
             parts.append((f"{status}={count[status]}", STATUS_COLORS[status]))
