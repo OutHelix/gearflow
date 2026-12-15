@@ -7,6 +7,28 @@ from tests.monitor.support import arguments, fixture, plain_text, streams
 
 
 class TaskArchitecturesTest(unittest.TestCase):
+    def test_other_branches_show_architectures_reported_by_the_task(self):
+        row = tasks.normalize(fixture("taskoteka-excluded"))
+        row["repo"] = "riscv64"
+        row["subtasks"] = {
+            "100": {"pkgname": "first", "build": {"riscv64": "failed"}},
+            "200": {
+                "pkgname": "second",
+                "build": {"riscv64": "built", "loongarch64": "excluded"},
+            },
+        }
+        args = arguments("task", "--arch", "--color", "always")
+        for width in (24, 160):
+            with self.subTest(width=width):
+                output = tasks.render([row], args, 1, width)
+                self.assertIn("\033[1;31mriscv64\033[0m", output)
+                self.assertIn("\033[32mriscv64\033[0m", output)
+                self.assertIn("\033[9;90mloongarch64\033[0m", output)
+                self.assertNotIn("x86_64", output)
+                self.assertTrue(
+                    all(len(line) <= width for line in plain_text(output).splitlines())
+                )
+
     def test_saved_exclusion_is_struck_through_without_changing_other_columns(self):
         row = tasks.normalize(fixture("taskoteka-excluded"))
         self.assertEqual(row["subtasks"]["100"]["build"]["i586"], "excluded")

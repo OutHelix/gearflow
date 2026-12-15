@@ -26,6 +26,7 @@ from .workers import receive_worker, request_worker, start_worker, stop_workers
 
 API = "https://git.altlinux.org/tasks/api"
 ARCHITECTURES = ("x86_64", "i586", "aarch64")
+COMMON_ARCH_BRANCHES = ("sisyphus", "p11", "c10f2")
 STATE_COLORS = {
     "NEW": "36",
     "AWAITING": "36",
@@ -365,7 +366,7 @@ def configure_parser(parser):
     parser.add_argument(
         "--arch",
         action="store_true",
-        help="fetch details; color x86_64, i586 and aarch64 per subtask",
+        help="fetch details and show build architectures and statuses per subtask",
     )
     parser.add_argument(
         "--source",
@@ -591,23 +592,40 @@ def snapshot(args):
     return rows, total, warnings
 
 
-def subtask_parts(subtask, arch, approvals):
+def task_architectures(task, entries):
+    observed = set()
+    for _, _, subtask in entries:
+        build = (subtask or {}).get("build")
+        if isinstance(build, dict):
+            observed.update(
+                name
+                for name in build
+                if isinstance(name, str)
+                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name)
+            )
+    if task["repo"].lower() in COMMON_ARCH_BRANCHES:
+        observed.update(ARCHITECTURES)
+    return [arch for arch in ARCHITECTURES if arch in observed] + sorted(
+        observed.difference(ARCHITECTURES)
+    )
+
+
+def subtask_parts(subtask, architectures, approvals):
     colors = {
         ArchStatus.SUCCESS: "32",
         ArchStatus.FAILED: "1;31",
         ArchStatus.EXCLUDED: "9;90",
     }
     parts = []
-    if arch:
-        for architecture in ARCHITECTURES:
-            if parts:
-                parts.append(("  ", None))
-            parts.append(
-                (
-                    architecture,
-                    colors.get(arch_status(subtask, architecture), "90"),
-                )
+    for architecture in architectures:
+        if parts:
+            parts.append(("  ", None))
+        parts.append(
+            (
+                architecture,
+                colors.get(arch_status(subtask, architecture), "90"),
             )
+        )
     if approvals:
         entries = []
         for field, label, code in (
@@ -643,28 +661,31 @@ def render_rows(rows, package_lists, args, color, width):
         tree = ("|-", "`-", "|")
     joint, end, vertical = tree
     digits = len(str(len(rows)))
-    all_rows = [
-        row
-        for entries in package_lists
-        for row in (entries or [("", "(no packages)", None)])
-    ]
-    number_width = max([1] + [len(number) + 1 for number, _, _ in all_rows])
+    task_rows = []
+    for task, entries in zip(rows, package_lists):
+        architectures = task_architectures(task, entries) if args.arch else []
+        task_rows.append(
+            [
+                (
+                    number,
+                    name,
+                    subtask,
+                    subtask_parts(subtask, architectures, args.approvals),
+                )
+                for number, name, subtask in entries or [("", "(no packages)", None)]
+            ]
+        )
+    all_rows = [entry for entries in task_rows for entry in entries]
+    number_width = max([1] + [len(number) + 1 for number, _, _, _ in all_rows])
     prefix_width = number_width + 7
     details_width = max(
-        [0]
-        + [
-            sum(
-                len(text)
-                for text, _ in subtask_parts(subtask, args.arch, args.approvals)
-            )
-            for _, _, subtask in all_rows
-        ]
+        [0] + [sum(len(text) for text, _ in details) for _, _, _, details in all_rows]
     )
     package_width = min(
-        max([13] + [len(name) for _, name, _ in all_rows]),
+        max([13] + [len(name) for _, name, _, _ in all_rows]),
         max(0, width - prefix_width - 3 - details_width),
     )
-    for index, (task, entries) in enumerate(zip(rows, package_lists), 1):
+    for index, (task, entries) in enumerate(zip(rows, task_rows), 1):
         if lines:
             lines.append("")
         header = [
@@ -692,13 +713,11 @@ def render_rows(rows, package_lists, args, color, width):
                 ]
             )
         lines.append(wrapped_parts(header, width, color=color))
-        entries = entries or [("", "(no packages)", None)]
         inline = (args.arch or args.approvals) and (
-            all(len(name) <= package_width for _, name, _ in entries)
+            all(len(name) <= package_width for _, name, _, _ in entries)
             or package_width >= 20
         )
-        for subindex, (number, name, subtask) in enumerate(entries):
-            details = subtask_parts(subtask, args.arch, args.approvals)
+        for subindex, (number, name, subtask, details) in enumerate(entries):
             last = subindex == len(entries) - 1
             connector = "  " + (end if last else joint) + " "
             label = ("#" + number if number else "-").rjust(number_width)
