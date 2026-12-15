@@ -235,12 +235,21 @@ class MetadataTests(RepositoryTest):
         original = SPEC + "\n\n"
         self.write("altlinux/demo.spec", original)
         result = self.shell(
-            'add_changelog() { printf "partial edit\\n" >> "$1"; return 1; }; '
+            'add_changelog() { printf "partial edit\\n" >> "$5"; return 1; }; '
             "update_spec altlinux/demo.spec 2.0"
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("original contents restored", result.stderr)
         self.assertEqual((self.repo / "altlinux/demo.spec").read_text(), original)
+
+    def test_changelog_noop_restores_original_spec(self):
+        path = self.write("altlinux/demo.spec", SPEC)
+        result = self.shell(
+            "add_changelog() { return 0; }; update_spec altlinux/demo.spec 2.0"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not write an entry", result.stderr)
+        self.assertEqual(path.read_text(), SPEC)
 
 
 class TaskScanTests(RepositoryTest):

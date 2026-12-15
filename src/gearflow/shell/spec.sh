@@ -71,6 +71,43 @@ read_vcs_url() {
     printf '%s\n' "$url"
 }
 
+spec_has_release_changelog() {
+    local spec="$1" version="$2"
+    awk -v vr="$version-$RELEASE" '
+        { sub(/\r$/, "") }
+        tolower($1) == "%changelog" { changelog = 1; next }
+        changelog && /^[[:space:]]*\*/ {
+            if (entry++) exit
+            entry_vr = $NF
+            sub(/^[0-9]+:/, "", entry_vr)
+            header_ok = entry_vr == vr
+            next
+        }
+        changelog && entry && header_ok && $0 !~ /^[[:space:]]*(#|$)/ {
+            found = 1
+            exit
+        }
+        END { exit !found }
+    ' "$spec"
+}
+
+write_release_changelog() {
+    local spec="$1" version="$2"
+    if spec_has_release_changelog "$spec" "$version"; then
+        return 0
+    fi
+    if ! grep -Eiq '^[[:space:]]*%changelog([[:space:]]|$)' "$spec"; then
+        printf '\n\n%%changelog\n' >> "$spec" || return 1
+    fi
+    # Gearflow has already checked the latest entry for this exact release.
+    # Avoid add_changelog skipping the write during its own version check.
+    add_changelog --nocheck -e "- Updated to $version." -- "$spec" || return 1
+    if ! spec_has_release_changelog "$spec" "$version"; then
+        warn "add_changelog did not write an entry for $version-$RELEASE in $spec"
+        return 1
+    fi
+}
+
 update_spec() {
     local spec="$1"
     local version="$2"
@@ -88,7 +125,7 @@ update_spec() {
     )" || die "Cannot transform $spec"
 
     printf '%s' "${updated%$'\001'}" > "$spec"
-    if ! add_changelog "$spec" -e "- Automatically updated to $version."; then
+    if ! write_release_changelog "$spec" "$version"; then
         printf '%s' "${original%$'\001'}" > "$spec"
         die "Spec update failed; original contents restored"
     fi

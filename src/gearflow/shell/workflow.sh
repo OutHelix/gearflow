@@ -107,7 +107,7 @@ run_saved_update() {
                     validate_altlinux_layout "$rules" "$spec" || return 1
                 fi
                 if resume_spec_update_is_applied "$spec"; then
-                    info "Spec and automatic changelog entry are already updated."
+                    info "Spec and release changelog entry are already updated."
                 else
                     need_cmd add_changelog
                     log "Updating spec and changelog"
@@ -128,6 +128,12 @@ run_saved_update() {
                 ;;
             build)
                 check_resume_metadata
+                spec="$(find_spec "$rules" "$RESUME_PACKAGE")"
+                if ! spec_has_release_changelog "$spec" "$RESUME_VERSION"; then
+                    need_cmd add_changelog
+                    log "Restoring the release changelog entry"
+                    update_spec "$spec" "$RESUME_VERSION"
+                fi
                 if (( ${PREPARE_ONLY:-0} )); then
                     info "Preparation complete. Changes are uncommitted; progress is saved before build."
                     info "Review patches and components, then run: gearflow build . --log FILE"
@@ -135,8 +141,6 @@ run_saved_update() {
                 fi
                 need_cmd gear
                 need_cmd hsh
-                spec="$(find_spec "$rules" "$RESUME_PACKAGE")"
-                check_resume_spec "$spec"
                 if ! run_test_build; then
                     printf '\nChanges and progress are preserved. Fix the package, then run:\n'
                     printf '  %s --resume %q\n' "$SCRIPT_INVOKED_AS" "$(pwd)"

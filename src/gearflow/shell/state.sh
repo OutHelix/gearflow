@@ -258,17 +258,7 @@ resume_spec_update_is_applied() {
     local spec="$1"
     [[ "$(trim "$(read_spec_field "$spec" Version)")" == "$RESUME_VERSION" ]] || return 1
     [[ "$(trim "$(read_spec_field "$spec" Release)")" == "$RESUME_RELEASE" ]] || return 1
-    awk -v vr="$RESUME_VERSION-$RESUME_RELEASE" \
-        -v message="- Automatically updated to $RESUME_VERSION." '
-        /^[[:space:]]*%changelog([[:space:]]|$)/ { changelog = 1; next }
-        changelog && /^\*/ {
-            if (entry++) exit
-            header_ok = substr($0, length($0) - length(vr) + 1) == vr
-            next
-        }
-        changelog && entry && header_ok && $0 == message { found = 1 }
-        END { exit !found }
-    ' "$spec"
+    spec_has_release_changelog "$spec" "$RESUME_VERSION"
 }
 
 check_resume_spec() {

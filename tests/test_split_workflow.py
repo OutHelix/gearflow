@@ -61,7 +61,9 @@ printf 'stored upstream tag\\n' > .gear/tags/list
             "add_changelog",
             """
 printf 'changelog\\n' >> "$GEARFLOW_TEST_TRACE"
-printf '* Thu Nov 05 2026 Tester <test@example.invalid> 2.0-alt1\\n%s\\n' "$3" >> "$1"
+[ "$1" = --nocheck ] && [ "$2" = -e ] && [ "$4" = -- ] || exit 98
+grep -q '^%changelog$' "$5" || exit 0
+printf '* Thu Nov 05 2026 Tester <test@example.invalid> 2.0-alt1\\n%s\\n' "$3" >> "$5"
 """,
         )
         for command in ("gear-commit", "gear-create-tag", "ssh"):
@@ -331,7 +333,7 @@ class PreparationTests(SplitWorkflowTest):
         self.assertEqual((self.repo / "source.txt").read_text(), "upstream 2\n")
         spec = (self.repo / "altlinux/demo.spec").read_text()
         self.assertIn("Version: 2.0", spec)
-        self.assertIn("Automatically updated to 2.0", spec)
+        self.assertIn("- Updated to 2.0.", spec)
         self.assertTrue((self.repo / ".gear/tags/list").exists())
         self.assertEqual(self.calls(), ["changelog", "store-tags"])
         self.assertIn("Next stage: build", self.command("--resume-status", ".").stdout)
@@ -351,6 +353,30 @@ class PreparationTests(SplitWorkflowTest):
         self.env["GEARFLOW_TEST_STORE_RC"] = "0"
         self.assertSuccess(self.command("update", "--prepare-only", "--resume", "."))
         self.assertEqual(self.calls(), ["changelog", "store-tags", "store-tags"])
+
+    def test_update_restores_missing_changelog_before_build(self):
+        self.update_package()
+        spec_path = self.repo / "altlinux/demo.spec"
+        spec_path.write_text(spec_path.read_text().split("%changelog", 1)[0])
+        self.git("add", "altlinux/demo.spec")
+        self.git("commit", "-m", "Simulate packaging without a changelog section")
+        self.assertSuccess(self.command("update", "--prepare-only", ".", input="2.0\n"))
+        spec = spec_path.read_text()
+        self.assertIn("%changelog\n", spec)
+        self.assertIn("- Updated to 2.0.", spec)
+
+        # A saved update can have passed the spec stage with a missing entry.
+        spec_path.write_text(spec.split("%changelog", 1)[0])
+        self.tool(
+            "hsh",
+            "git show :altlinux/demo.spec | grep -Fxq -- '- Updated to 2.0.'\n"
+            "printf 'Builder received the changelog\\n'\n",
+        )
+        result = self.command("update", ".", input="no\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Builder received the changelog", result.stdout)
+        self.assertIn("Build command exit code: 0", result.stdout)
+        self.assertEqual(spec_path.read_text().count("- Updated to 2.0."), 1)
 
 
 class PublicationTests(SplitWorkflowTest):
