@@ -105,6 +105,32 @@ advance_resume_stage() {
     save_resume_state
 }
 
+accept_prepared_head() {
+    local head tag_commit conflicts
+    open_resume_repository "${1:-.}"
+    load_resume_state
+    [[ "$RESUME_STAGE" == build && -n "$RESUME_UPSTREAM_TAG" ]] \
+        || die "Only a prepared upstream update can accept a new HEAD"
+    [[ "$(git branch --show-current)" == "$RESUME_BRANCH" ]] \
+        || die "Use the saved branch '$RESUME_BRANCH'"
+    ! git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
+        || die "Finish the upstream merge first"
+    conflicts="$(git diff --name-only --diff-filter=U)" || die "Could not check merge conflicts"
+    [[ -z "$conflicts" ]] \
+        || die "Resolve merge conflicts first"
+    head="$(git rev-parse HEAD)"
+    git merge-base --is-ancestor "$RESUME_HEAD" "$head" \
+        || die "The prepared commit is not an ancestor of HEAD"
+    tag_commit="$(git rev-parse --verify "refs/tags/$RESUME_UPSTREAM_TAG^{commit}")" \
+        || die "The saved upstream tag is missing"
+    [[ "$tag_commit" == "$RESUME_UPSTREAM_COMMIT" ]] \
+        || die "The saved upstream tag has moved"
+    RELEASE="$RESUME_RELEASE"
+    check_resume_metadata
+    advance_resume_stage build
+    info "Accepted HEAD for the prepared update: $head"
+}
+
 open_resume_repository() {
     local repo_path="${1:-.}" root
     need_cmd git

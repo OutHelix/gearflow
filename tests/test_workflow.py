@@ -206,6 +206,27 @@ class MetadataTests(RepositoryTest):
         self.assertIn("Could not derive a valid RPM Version", result.stderr)
         self.assertIn("3.98.1 other-3.98.1-01", result.stdout)
 
+    def test_plan_reports_the_nexus_tag_without_changing_the_repository(self):
+        rules = self.write(
+            ".gear/rules", "spec: nexus.spec\ntar: release-@version@-01:.\n"
+        )
+        self.write("nexus.spec", SPEC.replace("demo", "nexus").replace("1.0", "3.96.4"))
+        self.commit()
+        before = (self.repo / ".git/config").read_bytes(), rules.read_bytes()
+        result = self.shell(
+            "load_upstream_tags() { UPSTREAM_TAGS=(release-3.96.4-01 release-3.98.1-01); }; "
+            "main --plan --local-repository . <<< release-3.98.1-01"
+        )
+        self.assertSuccess(result)
+        self.assertIn("Current source tag: release-3.96.4-01", result.stdout)
+        self.assertIn("Selected upstream tag: release-3.98.1-01", result.stdout)
+        self.assertIn("Version: 3.96.4 -> 3.98.1", result.stdout)
+        self.assertIn("no tag template change", result.stdout)
+        self.assertEqual(
+            ((self.repo / ".git/config").read_bytes(), rules.read_bytes()), before
+        )
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_changelog_failure_restores_exact_original_spec(self):
         original = SPEC + "\n\n"
         self.write("altlinux/demo.spec", original)
@@ -219,6 +240,16 @@ class MetadataTests(RepositoryTest):
 
 
 class TaskScanTests(RepositoryTest):
+    def test_task_run_passes_the_explicit_message_via_stdin(self):
+        result = self.shell(
+            'girar_ssh() { printf "<%s>\\n" "$@"; cat; }; '
+            'main --run-task 123 "  reason with spaces  "'
+        )
+        self.assertSuccess(result)
+        self.assertIn(
+            "<task>\n<run>\n<-m>\n<->\n<123>\n  reason with spaces  \n", result.stdout
+        )
+
     def test_scan_dry_run_skips_present_packages_and_never_mutates_task(self):
         fixture = Path(__file__).parent / "fixtures/task-show.txt"
         result = self.shell(
@@ -240,16 +271,6 @@ class TaskScanTests(RepositoryTest):
             'TASK_FIXTURE="$1"; '
             'girar_ssh() { if [[ "$1 $2" == "task show" ]]; then cat "$TASK_FIXTURE"; '
             'else printf "%s\\n" "$*" >> calls; fi; }; '
-    def test_task_run_passes_the_explicit_message_via_stdin(self):
-        result = self.shell(
-            'girar_ssh() { printf "<%s>\\n" "$@"; cat; }; '
-            'main --run-task 123 "  reason with spaces  "'
-        )
-        self.assertSuccess(result)
-        self.assertIn(
-            "<task>\n<run>\n<-m>\n<->\n<123>\n  reason with spaces  \n", result.stdout
-        )
-
             'query_rebuild_candidates() { printf "%s\\n" new-first new-second new-first; }; '
             "ask_yes_no() { return 0; }; scan_task_rebuilds 123",
             str(fixture),

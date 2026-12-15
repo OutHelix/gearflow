@@ -306,6 +306,23 @@ class BuildTests(SplitWorkflowTest):
 
 
 class PreparationTests(SplitWorkflowTest):
+    def test_accept_head_preserves_prepared_metadata_after_a_separate_commit(self):
+        self.update_package()
+        self.assertSuccess(
+            self.command("update", "--prepare-only", ".", input="yes\n2.0\n")
+        )
+        self.write("altlinux/upstream.patch", "technical change\n")
+        self.git("add", "--", "altlinux/upstream.patch")
+        self.git("commit", "-m", "Adjust patch for new upstream")
+        before = self.git("status", "--porcelain")
+        self.assertIn("altlinux/demo.spec", before)
+        self.assertSuccess(self.command("update", "--accept-head", "."))
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        result = self.command("update", "--prepare-only", "--resume", ".")
+        self.assertSuccess(result)
+        self.assertIn("Preparation complete", result.stdout)
+        self.assertEqual(self.calls(), ["changelog", "store-tags"])
+
     def test_prepare_only_merges_updates_metadata_and_stops_before_build(self):
         self.update_package()
         result = self.command("update", "--prepare-only", ".", input="yes\n2.0\n")
@@ -402,6 +419,7 @@ class PublicationTests(SplitWorkflowTest):
         self.commit()
         self.git("tag", "1.0-alt1")
         old_tag = self.git("rev-parse", "refs/tags/1.0-alt1")
+        old_branch = self.git("rev-parse", "HEAD")
         self.assertSuccess(
             self.shell(
                 'git push "$1" HEAD:refs/heads/sisyphus refs/tags/1.0-alt1', str(remote)
@@ -412,24 +430,6 @@ class PublicationTests(SplitWorkflowTest):
         result = self.command("publish", ".", "--gitery-only")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Packaging commit already exists", result.stdout)
-        self.assertEqual(self.calls(), ["tag"])
-        self.assertEqual(self.git("rev-parse", "HEAD"), head)
-        self.assertEqual((remote / "refs/heads/sisyphus").read_text().strip(), head)
-        new_tag = self.git("rev-parse", "refs/tags/1.0-alt1")
-        self.assertNotEqual(new_tag, old_tag)
-        self.assertEqual(self.git("rev-parse", "refs/tags/1.0-alt1^{commit}"), head)
-        self.assertEqual((remote / "refs/tags/1.0-alt1").read_text().strip(), new_tag)
-        old_branch = self.git("rev-parse", "HEAD")
-
-    def test_failed_push_can_resume_without_recommitting_or_submitting_to_girar(self):
-        self.initial_package()
-        remote = self.publication_tools()
-        hook = remote / "hooks/pre-receive"
-        hook.write_text(
-            "#!/bin/sh\nwhile read old new ref; do\ncase $ref in refs/tags/*) exit 1;; esac\ndone\n"
-        )
-        hook.chmod(0o755)
-        result = self.command("publish", ".", "--gitery-only")
         self.assertEqual(self.git("rev-parse", "refs/tags/1.0-alt1"), old_tag)
         mismatch = self.command(
             "publish", ".", "--gitery-only", "--replace", old_branch, head
@@ -444,6 +444,23 @@ class PublicationTests(SplitWorkflowTest):
             "publish", ".", "--gitery-only", "--replace", old_branch, old_tag
         )
         self.assertSuccess(result)
+        self.assertEqual(self.calls(), ["tag"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual((remote / "refs/heads/sisyphus").read_text().strip(), head)
+        new_tag = self.git("rev-parse", "refs/tags/1.0-alt1")
+        self.assertNotEqual(new_tag, old_tag)
+        self.assertEqual(self.git("rev-parse", "refs/tags/1.0-alt1^{commit}"), head)
+        self.assertEqual((remote / "refs/tags/1.0-alt1").read_text().strip(), new_tag)
+
+    def test_failed_push_can_resume_without_recommitting_or_submitting_to_girar(self):
+        self.initial_package()
+        remote = self.publication_tools()
+        hook = remote / "hooks/pre-receive"
+        hook.write_text(
+            "#!/bin/sh\nwhile read old new ref; do\ncase $ref in refs/tags/*) exit 1;; esac\ndone\n"
+        )
+        hook.chmod(0o755)
+        result = self.command("publish", ".", "--gitery-only")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.git("config", "--get", "gearflow.gitery-only"), "true")
         self.assertIn(

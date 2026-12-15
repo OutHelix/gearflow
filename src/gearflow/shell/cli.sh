@@ -157,7 +157,12 @@ EOF
 
 main() {
     local PREPARE_ONLY=0
+    local PLAN_ONLY=0
     local local_repository=""
+    if [[ "${1:-}" == --plan ]]; then
+        PLAN_ONLY=1
+        shift
+    fi
     if [[ "${1:-}" == --prepare-only ]]; then
         PREPARE_ONLY=1
         shift
@@ -173,7 +178,7 @@ main() {
     fi
 
     case "${1:-}" in
-        --publish-gitery-only|--prepare-package|--check-layout|--migrate-layout|--resume|--resume-after-merge|--resume-status|--progress|--clear-resume|--continue|--continue-update|--continue-fix|--scan-task|--run-task) ;;
+        --publish-gitery-only|--prepare-package|--check-layout|--migrate-layout|--resume|--resume-after-merge|--accept-head|--resume-status|--progress|--clear-resume|--continue|--continue-update|--continue-fix|--scan-task|--run-task) ;;
         -*) printf 'ERROR: Unknown option: %s. See %s --help.\n' "$1" "${GEARFLOW_PROGRAM:-gearflow}" >&2; return 2 ;;
     esac
 
@@ -214,11 +219,12 @@ main() {
     fi
 
     case "${1:-}" in
-        --resume|--resume-after-merge|--resume-status|--progress|--clear-resume)
+        --resume|--resume-after-merge|--accept-head|--resume-status|--progress|--clear-resume)
             (( $# <= 2 )) || die "Usage: ${GEARFLOW_PROGRAM:-gearflow} $1 [repository-directory]"
             case "$1" in
                 --resume) resume_update "${2:-.}" ;;
                 --resume-after-merge) resume_after_merge "${2:-.}" ;;
+                --accept-head) accept_prepared_head "${2:-.}" ;;
                 --resume-status) show_resume_status "${2:-.}" ;;
                 --progress) show_update_progress "${2:-.}" ;;
                 --clear-resume) clear_resume_state "${2:-.}" ;;
@@ -263,7 +269,7 @@ main() {
     fi
 
     local gear_url="${1:-}"
-    local package workdir rules spec vcs_url spec_name current_version
+    local package workdir rules spec vcs_url spec_name current_version current_release
     local upstream_tag version candidate gear_source_tag
     local use_current_repo=0 detected="" detected_spec="" detected_version="" detected_release="" detected_tag=""
     LAYOUT_MIGRATION_SKIPPED=0
@@ -274,7 +280,12 @@ main() {
         die "Usage: ${GEARFLOW_PROGRAM:-gearflow} [ALT gear repository URL]"
     fi
 
-    check_common_commands
+    if (( PLAN_ONLY )); then
+        need_cmd git
+        [[ -n "$local_repository" ]] || die "Planning requires a local repository"
+    else
+        check_common_commands
+    fi
 
     if [[ -n "$local_repository" ]]; then
         workdir="$(git -C "$local_repository" rev-parse --show-toplevel 2>/dev/null)" \
@@ -283,7 +294,9 @@ main() {
     fi
 
     # With no explicit target, detect a released package before falling back to a URL.
-    if [[ -z "$gear_url" ]]; then
+    if (( PLAN_ONLY )); then
+        package="$(basename "$workdir")"
+    elif [[ -z "$gear_url" ]]; then
         if git rev-parse --show-toplevel >/dev/null 2>&1; then
             if resume_state_exists; then
                 info "Saved upstream-update progress found in the current repository."
@@ -305,7 +318,9 @@ main() {
         fi
     fi
 
-    if (( use_current_repo )); then
+    if (( PLAN_ONLY )); then
+        info "Planning an update in $workdir"
+    elif (( use_current_repo )); then
         cd "$workdir" || die "Could not open repository: $workdir"
         working_tree_clean_except_backups \
             || die "Working tree is not clean: $workdir. Commit or stash existing changes before updating."
@@ -349,24 +364,22 @@ main() {
         fi
     fi
 
-    ! resume_state_exists \
-        || die "Saved update exists here. Use --resume, or --clear-resume to forget its progress."
-
-    working_tree_clean_except_backups || die "Working tree is not clean: $(pwd)"
-
     rules=".gear/rules"
     [[ -f "$rules" ]] || die "$rules not found"
 
-    log "Checking ALT Linux packaging layout"
-    if ! ensure_altlinux_layout_interactive "$rules" "$package" 1; then
-        exit 1
+    if (( PLAN_ONLY )); then
+        spec="$(find_spec "$rules" "$package")"
+    else
+        ! resume_state_exists \
+            || die "Saved update exists here. Use --resume, or --clear-resume to forget its progress."
+        working_tree_clean_except_backups || die "Working tree is not clean: $(pwd)"
+        log "Checking ALT Linux packaging layout"
+        ensure_altlinux_layout_interactive "$rules" "$package" 1 || return 1
+        spec="$RESOLVED_SPEC"
+        # An edit shell may have left unrelated changes behind.
+        working_tree_clean_except_backups \
+            || die "Working tree is not clean after layout migration: $(pwd)"
     fi
-    spec="$RESOLVED_SPEC"
-
-    # The optional edit shell may have left unrelated changes behind.  Do not
-    # let them leak into the upstream update commit.
-    working_tree_clean_except_backups \
-        || die "Working tree is not clean after layout migration: $(pwd)"
 
     vcs_url="$(read_vcs_url "$spec")"
     spec_name="$(read_spec_field "$spec" 'Name' || true)"
@@ -379,6 +392,7 @@ main() {
     fi
     current_version="$(read_spec_field "$spec" 'Version' || true)"
     current_version="$(trim "$current_version")"
+    current_release="$(trim "$(read_spec_field "$spec" Release || true)")"
 
     log "Package data"
     info "Package:         $package"
@@ -386,18 +400,9 @@ main() {
     info "Current version: ${current_version:-unknown}"
     info "Vcs:             $vcs_url"
 
-    log "Configuring upstream remote"
-    if git remote get-url upstream >/dev/null 2>&1; then
-        git remote set-url upstream "$vcs_url"
-    else
-        git remote add upstream "$vcs_url"
-    fi
-    info "upstream -> $vcs_url"
-    save_upstream_remote "$vcs_url"
-
     log "Checking upstream tags"
     declare -a UPSTREAM_TAGS=()
-    load_upstream_tags
+    load_upstream_tags "$vcs_url"
     upstream_tags=("${UPSTREAM_TAGS[@]}")
     inferred_upstream_template=""
     if inferred_upstream_template="$(
@@ -468,6 +473,28 @@ main() {
     # If upstream renamed its release tags, choose how .gear/rules will be
     # updated after the merge.  The rules change stays uncommitted so it is
     # included in the normal final gear-commit with the spec update.
+    if (( PLAN_ONLY )); then
+        local template current_source_tag proposed_template
+        log "Update plan"
+        for template in "${RULE_TEMPLATES[@]}"; do
+            current_source_tag="$(RELEASE="$current_release" expand_template "$template" "$spec_name" "$current_version")"
+            info "Current source tag: $current_source_tag"
+        done
+        info "Selected upstream tag: $upstream_tag"
+        info "Version: $current_version -> $version"
+        info "Release: ${current_release:-unknown} -> $RELEASE"
+        if [[ "$upstream_tag" == "$gear_source_tag" ]]; then
+            info "$rules: no tag template change"
+        elif (( ${#RULE_TEMPLATES[@]} == 1 )) && proposed_template="$(
+            infer_rule_template_from_tag "$upstream_tag" "$spec_name" "$version"
+        )"; then
+            info "$rules: ${RULE_TEMPLATES[0]} -> $proposed_template"
+        else
+            info "$rules: update the tag template manually ($gear_source_tag -> $upstream_tag)"
+        fi
+        return 0
+    fi
+
     plan_tag_scheme_change "$rules" "$spec_name" "$version" "$upstream_tag"
 
     info "Selected version:    $version"
@@ -478,6 +505,14 @@ main() {
         info "Gear rules update:   planned after merge"
     fi
 
+    log "Configuring upstream remote"
+    if git remote get-url upstream >/dev/null 2>&1; then
+        git remote set-url upstream "$vcs_url"
+    else
+        git remote add upstream "$vcs_url"
+    fi
+    info "upstream -> $vcs_url"
+    save_upstream_remote "$vcs_url"
     fetch_upstream_tag "$upstream_tag"
 
     initialize_resume_state merge "$package" "$version" "$RELEASE" "$upstream_tag"

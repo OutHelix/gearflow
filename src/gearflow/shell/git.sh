@@ -33,12 +33,12 @@ clone_gear_repo() {
 }
 
 load_upstream_tags() {
-    local output
+    local remote="${1:-upstream}" output
 
     while true; do
         # ls-remote downloads refs only; it does not download repository
         # history/objects.
-        if output="$(git_http ls-remote --tags --refs upstream)"; then
+        if output="$(git_http ls-remote --tags --refs -- "$remote")"; then
             mapfile -t UPSTREAM_TAGS < <(
                 printf '%s\n' "$output" |
                     awk '$2 ~ /^refs\/tags\/.+/ {sub(/^refs\/tags\//, "", $2); if (!seen[$2]++) print $2}' |

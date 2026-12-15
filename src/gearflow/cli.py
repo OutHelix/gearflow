@@ -92,9 +92,11 @@ def parser() -> argparse.ArgumentParser:
         help="stop after merge, rules, spec/changelog and stored tags; do not build or publish",
     )
     modes = update.add_mutually_exclusive_group()
+    modes.add_argument("--plan", action="store_true", help="preview an upstream update")
     for option in (
         "--resume",
         "--resume-after-merge",
+        "--accept-head",
         "--continue",
         "--continue-update",
         "--continue-fix",
@@ -157,10 +159,10 @@ def parser() -> argparse.ArgumentParser:
     _add_version(build)
     build.add_argument("directory", nargs="?", default=".", metavar="DIR")
     build.add_argument(
-        "--log",
-    build.add_argument(
         "--rebuild", action="store_true", help="use hsh-rebuild for a repeated build"
     )
+    build.add_argument(
+        "--log",
         required=True,
         metavar="FILE",
         help="overwrite FILE with build stdout/stderr; no terminal output",
@@ -177,14 +179,14 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="publish to Gitery without building or submitting to Girar",
     )
-    return root
-
     publish.add_argument(
         "--replace",
         nargs=2,
         metavar=("BRANCH_OID", "TAG_OID"),
         help="replace the release using the expected remote branch and tag object IDs",
     )
+    return root
+
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
@@ -221,9 +223,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if options.command == "update":
         target = options.target
         prefix = ["--prepare-only"] if options.prepare_only else []
+        if options.plan:
+            if prefix or (target and not Path(target).expanduser().is_dir()):
+                root.error(
+                    "--plan requires a local repository and cannot use --prepare-only"
+                )
+            return launch_update(
+                ["--plan", "--local-repository", str(Path(target or ".").expanduser())]
+            )
         if options.workflow_mode:
-            if options.prepare_only and options.workflow_mode.startswith("--continue"):
-                root.error("--prepare-only cannot be combined with --continue modes")
+            if options.prepare_only and not options.workflow_mode.startswith(
+                "--resume"
+            ):
+                root.error("--prepare-only can only be combined with resume modes")
             if target and _is_repository_url(target):
                 root.error("resume/continue modes require a local repository directory")
             return launch_update(
