@@ -135,6 +135,49 @@ class SchedulingTest(unittest.TestCase):
         self.assertIn("timed out", result.note)
         stop.assert_any_call([worker])
 
+    def test_waiting_line_is_cleared_before_results_or_on_interrupt(self):
+        package = {"name": "pkg", "version": "1.0"}
+        result = Result("pkg", "1.0", "", status="OK")
+        for interactive, interrupt in ((True, False), (True, True), (False, False)):
+            worker = {
+                "started": 0,
+                "connection": Mock(),
+                "process": Mock(is_alive=lambda: True),
+            }
+            worker["connection"].poll.side_effect = [
+                False,
+                KeyboardInterrupt if interrupt else True,
+            ]
+            with (
+                self.subTest(interactive=interactive, interrupt=interrupt),
+                streams() as (_, err),
+                patch.object(err, "isatty", return_value=interactive),
+                patch.dict(updates.os.environ, {"TERM": "xterm"}),
+                patch.object(updates, "start_worker", return_value=worker),
+                patch.object(updates, "receive_worker", return_value=result),
+                patch.object(updates, "stop_workers"),
+                patch.object(
+                    updates.shutil, "get_terminal_size", return_value=Mock(columns=80)
+                ),
+                patch.object(updates.time, "monotonic", side_effect=[0, 10, 10, 11]),
+                patch.object(updates.time, "sleep"),
+            ):
+                results = updates.package_results(
+                    [package], {}, arguments("update", "--no-color")
+                )
+                if interrupt:
+                    with self.assertRaises(KeyboardInterrupt):
+                        next(results)
+                else:
+                    self.assertIs(next(results), result)
+                    results.close()
+                if interactive:
+                    self.assertIn("Waiting [0/1]: pkg", err.getvalue())
+                    self.assertTrue(err.getvalue().endswith("\r\033[2K"))
+                    self.assertNotIn("\n", err.getvalue())
+                else:
+                    self.assertEqual(err.getvalue(), "")
+
     def test_task_detail_timeout_does_not_invent_build_success(self):
         value = {
             "id": 1,

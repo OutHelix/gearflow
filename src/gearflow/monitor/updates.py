@@ -460,6 +460,14 @@ def package_results(packages, rules, args):
     next_result = 0
     finished = 0
     last_activity = time.monotonic()
+    waiting_enabled = (
+        not args.no_progress
+        and not args.json
+        and sys.stderr.isatty()
+        and os.environ.get("TERM") != "dumb"
+    )
+    waiting_visible = False
+    clear_waiting_line = "\r\033[2K"
     try:
         while active or pending:
             while pending and len(active) < args.jobs:
@@ -506,6 +514,9 @@ def package_results(packages, rules, args):
                     result.status, result.note = "ERR", error
                 finished += 1
                 last_activity = time.monotonic()
+                if waiting_visible:
+                    print(clear_waiting_line, end="", file=sys.stderr, flush=True)
+                    waiting_visible = False
                 if args.sort:
                     ready[package["name"]] = result
                     while (
@@ -519,28 +530,33 @@ def package_results(packages, rules, args):
                     yield result
             if (
                 active
-                and not args.no_progress
-                and time.monotonic() - last_activity >= 10
+                and waiting_enabled
+                and (now := time.monotonic()) - last_activity >= 10
             ):
                 waiting = ", ".join(
-                    clean(w["package"]["name"])
-                    + f" ({int(time.monotonic() - w['started'])}s)"
+                    clean(w["package"]["name"]) + f" ({int(now - w['started'])}s)"
                     for w in active
                 )
+                message = f"Waiting [{finished}/{len(packages)}]: " + waiting
+                columns = shutil.get_terminal_size().columns
+                message = message[: max(0, columns - 1)]
+                waiting_visible = True
                 print(
-                    paint(
-                        f"Waiting [{finished}/{len(packages)}]: " + waiting,
-                        "90",
-                        color_enabled(args.color, sys.stderr),
-                    ),
+                    clear_waiting_line
+                    + paint(message, "90", color_enabled(args.color, sys.stderr)),
+                    end="",
                     file=sys.stderr,
                     flush=True,
                 )
-                last_activity = time.monotonic()
+                last_activity = now
             if active:
                 time.sleep(0.05)
     finally:
-        stop_workers(active)
+        try:
+            if waiting_visible:
+                print(clear_waiting_line, end="", file=sys.stderr, flush=True)
+        finally:
+            stop_workers(active)
 
 
 def main(args, parser):
