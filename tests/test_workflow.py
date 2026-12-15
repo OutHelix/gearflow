@@ -5,6 +5,37 @@ from tests.support import RepositoryTest
 SPEC = "Name: demo\nVersion: 1.0\nRelease: alt1\nVcs: git+https://example.invalid/demo.git\n\n%changelog\n"
 
 
+class GitWorkflowTests(RepositoryTest):
+    def test_failed_status_is_not_a_clean_worktree(self):
+        result = self.shell(
+            'git() { if [[ "$1" == status ]]; then return 17; fi; command git "$@"; }; '
+            "if working_tree_clean_except_backups; then exit 99; fi"
+        )
+        self.assertSuccess(result)
+
+    def test_empty_remote_tag_list_stops_before_version_selection(self):
+        result = self.shell("git_http() { :; }; load_upstream_tags")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No tags found in upstream repository", result.stderr)
+
+    def test_fetch_does_not_replace_a_conflicting_local_tag(self):
+        self.write("source", "old checkout\n")
+        self.commit()
+        self.git("tag", "release-2.0")
+        local_tag = self.git("rev-parse", "refs/tags/release-2.0")
+        self.write("source", "new upstream checkout\n")
+        self.commit()
+        remote = self.repo / "upstream.git"
+        self.git("init", "--bare", str(remote))
+        self.git("push", str(remote), "HEAD:refs/tags/release-2.0")
+        self.git("remote", "add", "upstream", str(remote))
+
+        result = self.shell("fetch_upstream_tag release-2.0 </dev/null")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Fetching tag 'release-2.0' failed", result.stderr)
+        self.assertEqual(self.git("rev-parse", "refs/tags/release-2.0"), local_tag)
+
+
 class LayoutTests(RepositoryTest):
     def test_valid_layout_keeps_upstream_metadata_and_source_tree_paths(self):
         self.write("altlinux/demo.spec", SPEC)
@@ -126,6 +157,54 @@ class MetadataTests(RepositoryTest):
     def test_ambiguous_tags_are_not_guessed(self):
         result = self.shell("infer_upstream_version_template 1.0 one-1.0 two-1.0")
         self.assertNotEqual(result.returncode, 0)
+
+    def test_update_extracts_version_before_numeric_tag_revision(self):
+        rules = "spec: altlinux/nexus.spec\ntar: release-@version@-01:.\n"
+        self.write(".gear/rules", rules)
+        self.write(
+            "altlinux/nexus.spec",
+            SPEC.replace("demo", "nexus").replace("1.0", "3.96.4"),
+        )
+        self.commit()
+        self.git("tag", "3.96.4-alt1")
+
+        for tag, version, choice in (
+            ("release-3.98.1-01", "3.98.1", ""),
+            ("release-3.97.2-02", "3.97.2", "a\\n"),
+        ):
+            with self.subTest(tag=tag):
+                result = self.shell(
+                    "check_common_commands() { :; }; save_upstream_remote() { :; }; "
+                    "load_upstream_tags() { "
+                    "UPSTREAM_TAGS=(release-3.96.4-01 release-3.98.1-01 release-3.97.2-02); }; "
+                    "fetch_upstream_tag() { :; }; run_saved_update() { :; }; "
+                    'initialize_resume_state() { printf "checkpoint: %s %s\\n" "$3" "$5"; }; '
+                    f"main --local-repository . <<< $'y\\n{tag}\\n{choice}'"
+                )
+                self.assertSuccess(result)
+                self.assertIn(f"Detected package version: {version}", result.stdout)
+                self.assertIn(f"checkpoint: {version} {tag}", result.stdout)
+                if choice:
+                    self.assertIn(
+                        "Detected new template: release-@version@-02", result.stdout
+                    )
+                else:
+                    self.assertNotIn(
+                        "Upstream release-tag naming differs", result.stdout
+                    )
+                self.assertEqual((self.repo / ".gear/rules").read_text(), rules)
+
+    def test_unknown_tag_with_numeric_suffix_requests_explicit_version(self):
+        self.write(".gear/rules", "tar: v@version@:.\n")
+        result = self.shell(
+            "UPSTREAM_TAGS=(other-3.98.1-01); "
+            "read_version_or_tag .gear/rules nexus '' "
+            "<<< $'other-3.98.1-01\\n3.98.1'; "
+            'printf "%s %s\\n" "$SELECTED_PACKAGE_VERSION" "$ENTERED_UPSTREAM_TAG"'
+        )
+        self.assertSuccess(result)
+        self.assertIn("Could not derive a valid RPM Version", result.stderr)
+        self.assertIn("3.98.1 other-3.98.1-01", result.stdout)
 
     def test_changelog_failure_restores_exact_original_spec(self):
         original = SPEC + "\n\n"

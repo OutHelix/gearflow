@@ -29,7 +29,7 @@ ask_yes_no() {
     local prompt="$1"
     local answer
     while true; do
-        read -r -p "$prompt [y/N]: " answer
+        read -r -p "$prompt [y/N]: " answer || return 1
         case "${answer,,}" in
             y|yes|д|да) return 0 ;;
             ""|n|no|н|нет) return 1 ;;

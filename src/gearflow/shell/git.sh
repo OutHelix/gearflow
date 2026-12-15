@@ -41,8 +41,8 @@ load_upstream_tags() {
         if output="$(git_http ls-remote --tags --refs upstream)"; then
             mapfile -t UPSTREAM_TAGS < <(
                 printf '%s\n' "$output" |
-                    awk '{sub(/^refs\/tags\//, "", $2); print $2}' |
-                    sort -Vu
+                    awk '$2 ~ /^refs\/tags\/.+/ {sub(/^refs\/tags\//, "", $2); if (!seen[$2]++) print $2}' |
+                    sort -V
             )
 
             (( ${#UPSTREAM_TAGS[@]} > 0 )) || die "No tags found in upstream repository"
@@ -64,8 +64,9 @@ fetch_upstream_tag() {
     info "Slow-transfer guard: abort below $((LOW_SPEED_LIMIT / 1024)) KiB/s for ${LOW_SPEED_TIME}s"
 
     while true; do
+        # A conflicting local tag may belong to a previously packaged release.
         if git_http fetch --no-tags upstream \
-            "+refs/tags/$tag:refs/tags/$tag"; then
+            "refs/tags/$tag:refs/tags/$tag"; then
             return 0
         fi
 
@@ -82,6 +83,8 @@ working_tree_clean_except_backups() {
     mapfile -d '' -t build_logs < <(git config --null --get-all gearflow.build-log || true)
 
     while IFS= read -r -d '' record; do
+        # An empty record marks successful completion of git status.
+        [[ -n "$record" ]] || return 0
         status="${record:0:2}"
         path="${record:3}"
         old_path=""
@@ -89,7 +92,7 @@ working_tree_clean_except_backups() {
         # Porcelain -z writes the second path of a rename/copy as the next NUL
         # record.  Consume it so it is not mistaken for a status record.
         if [[ "$status" == *R* || "$status" == *C* ]]; then
-            IFS= read -r -d '' old_path || true
+            IFS= read -r -d '' old_path && [[ -n "$old_path" ]] || return 1
         fi
 
         if [[ "$path" == *~ && ( -z "$old_path" || "$old_path" == *~ ) ]]; then
@@ -101,9 +104,9 @@ working_tree_clean_except_backups() {
             fi
         fi
         return 1
-    done < <(git status --porcelain=v1 -z --untracked-files=all)
+    done < <(git status --porcelain=v1 -z --untracked-files=all && printf '\0')
 
-    return 0
+    return 1
 }
 
 save_upstream_remote() {

@@ -66,7 +66,7 @@ run_saved_update() {
             merge)
                 if ! git merge-base --is-ancestor "$RESUME_UPSTREAM_COMMIT" HEAD; then
                     log "Merging upstream tag: $RESUME_UPSTREAM_TAG"
-                    if ! git merge --no-edit "$RESUME_UPSTREAM_TAG"; then
+                    if ! git merge --no-edit "refs/tags/$RESUME_UPSTREAM_TAG"; then
                         printf '\nResolve conflicts, stage the resolutions, and finish the merge:\n'
                         printf '  git commit --no-edit\n'
                         printf 'Then resume the saved update:\n  %s --resume %q\n' "$SCRIPT_INVOKED_AS" "$(pwd)"
@@ -249,7 +249,7 @@ resume_update() {
 
 # Bootstrap progress for a merge performed manually or with an older script.
 resume_after_merge() {
-    local package rules=.gear/rules spec tag version detected release stage answer
+    local package rules=.gear/rules spec spec_name tag version detected release stage answer
     open_resume_repository "${1:-.}"
     ! resume_state_exists || die "Saved progress exists; use --resume instead"
     [[ "$(git branch --show-current)" == "$TARGET_BRANCH" ]] || die "Use branch '$TARGET_BRANCH'"
@@ -259,6 +259,7 @@ resume_after_merge() {
     fi
     package="$(basename "$(pwd)")"
     spec="$(find_spec "$rules" "$package")"
+    spec_name="$(resume_spec_name_for_package "$spec" "$package")"
     printf '\nLast commit:\n'
     git --no-pager log -1 --format='%h %s'
     while true; do
@@ -270,7 +271,7 @@ resume_after_merge() {
         fi
         printf 'That local tag is missing or has not been merged into HEAD.\n'
     done
-    detected="$(extract_rpm_version_from_tag "$tag" || true)"
+    detected="$(extract_rpm_version_from_tag "$tag" "$rules" "$spec_name" || true)"
     while true; do
         read -r -p "New package Version [${detected:-enter explicitly}]: " version
         version="$(trim "${version:-$detected}")"
@@ -288,8 +289,8 @@ resume_after_merge() {
         ask_yes_no "Skip the layout check for this update" || return 1
         LAYOUT_MIGRATION_SKIPPED=1
     fi
-    resolve_gear_source_tag "$rules" "$(resume_spec_name_for_package "$spec" "$package")" "$version"
-    plan_tag_scheme_change "$rules" "$(resume_spec_name_for_package "$spec" "$package")" "$version" "$tag"
+    resolve_gear_source_tag "$rules" "$spec_name" "$version"
+    plan_tag_scheme_change "$rules" "$spec_name" "$version" "$tag"
     printf '\nChoose the NEXT step that still needs to run:\n'
     printf '  r: update source tag in rules, then spec/changelog, tags and build\n'
     printf '  s: rules already updated; update spec/changelog, tags and build\n'

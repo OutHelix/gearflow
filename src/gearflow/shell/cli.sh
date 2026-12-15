@@ -406,7 +406,7 @@ main() {
 
     show_recent_tags "$rules" "$spec_name" "$inferred_upstream_template" "${upstream_tags[@]}"
 
-    read_version_or_tag
+    read_version_or_tag "$rules" "$spec_name" "$inferred_upstream_template"
     version="$SELECTED_PACKAGE_VERSION"
 
     # .gear/rules describes the exact source tag gear expects.  This script no
@@ -445,7 +445,7 @@ main() {
                     if (p !~ /[0-9]$/) print
                 }
             ' |
-            sort -Vu
+            sort -V
         )
 
         if (( ${#version_candidates[@]} == 1 )); then

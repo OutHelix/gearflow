@@ -69,7 +69,7 @@ template_to_regex() {
     # A package version normally begins with a digit.  This is intentionally
     # stricter than '*' so @name@-@version@ does not accidentally match
     # something like docx4j-parent-11.5.2 when Name is just docx4j.
-    regex="${regex//@version@/[0-9][0-9A-Za-z._+~:-]*}"
+    regex="${regex//@version@/([0-9][0-9A-Za-z._+~^]*)}"
     regex="${regex//@release@/[0-9A-Za-z._+~:-]+}"
     regex="${regex//@date@/[0-9][0-9A-Za-z._+~:-]*}"
 
@@ -140,9 +140,11 @@ show_recent_tags() {
     local inferred_upstream_template="${3:-}"
     shift 3
     local -a templates=()
+    local -a regexes=()
     local -a tags=("$@")
     local -a matched=()
     local -a outside=()
+    local -A matched_names=()
     local template regex tag
 
     mapfile -t templates < <(extract_rule_tag_templates "$rules")
@@ -152,11 +154,14 @@ show_recent_tags() {
         printf '\nGear source tag templates used by %s:\n' "$rules"
         printf '  %s\n' "${templates[@]}"
 
+        for template in "${templates[@]}"; do
+            regexes+=("$(template_to_regex "$template" "$pkg_name")")
+        done
         for tag in "${tags[@]}"; do
-            for template in "${templates[@]}"; do
-                regex="$(template_to_regex "$template" "$pkg_name")"
+            for regex in "${regexes[@]}"; do
                 if [[ "$tag" =~ $regex ]]; then
                     matched+=("$tag")
+                    matched_names["$tag"]=1
                     break
                 fi
             done
@@ -174,6 +179,7 @@ show_recent_tags() {
         for tag in "${tags[@]}"; do
             if [[ "$tag" =~ $regex ]]; then
                 matched+=("$tag")
+                matched_names["$tag"]=1
             fi
         done
     fi
@@ -191,7 +197,7 @@ show_recent_tags() {
         # the old scheme in .gear/rules.  Showing a few non-matching tags makes
         # that change visible before the user enters a version.
         for tag in "${tags[@]}"; do
-            if ! printf '%s\n' "${matched[@]}" | grep -Fxq -- "$tag"; then
+            if [[ -z "${matched_names[$tag]:-}" ]]; then
                 outside+=("$tag")
             fi
         done
@@ -257,12 +263,17 @@ resolve_gear_source_tag() {
 #   jline-3.30.16 -> @name@-@version@
 #   v3.30.16     -> v@version@
 #   3.30.16      -> @version@
+#   release-3.98.1-01 -> release-@version@-01
 infer_rule_template_from_tag() {
     local tag="$1"
     local pkg_name="$2"
     local version="$3"
-    local prefix suffix
+    local prefix suffix revision=""
 
+    if [[ "$tag" =~ (-[0-9]+)$ && "${BASH_REMATCH[1]}" != "-$version" ]]; then
+        revision="${BASH_REMATCH[1]}"
+        tag="${tag%"$revision"}"
+    fi
     [[ "$tag" == *"$version" ]] || return 1
     prefix="${tag%$version}"
     if [[ -n "$prefix" && "${prefix: -1}" =~ [0-9] ]]; then
@@ -276,7 +287,7 @@ infer_rule_template_from_tag() {
         fi
     fi
 
-    printf '%s@version@\n' "$prefix"
+    printf '%s@version@%s\n' "$prefix" "$revision"
 }
 
 rewrite_rule_tag_template() {
@@ -451,7 +462,35 @@ rpm_version_is_valid() {
 }
 
 extract_rpm_version_from_tag() {
-    local tag="$1"
+    local tag="$1" rules="$2" pkg_name="$3" inferred_template="${4:-}"
+    local template regex
+    local -a templates=() revision_patterns=()
+
+    mapfile -t templates < <(extract_rule_tag_templates "$rules")
+    templates+=("$inferred_template")
+    for template in "${templates[@]}"; do
+        [[ "$template" == *'@version@'* && "$template" != *'@version@'*'@version@'* ]] || continue
+        regex="$(template_to_regex "$template" "$pkg_name")"
+        if [[ "$tag" =~ $regex ]]; then
+            printf '%s\n' "${BASH_REMATCH[1]}"
+            return 0
+        fi
+        if [[ "$template" =~ @version@(-[0-9]+)$ ]]; then
+            # Keep the known version position even if upstream bumps its tag revision.
+            regex="$(template_to_regex "${template%"${BASH_REMATCH[1]}"}" "$pkg_name")"
+            revision_patterns+=("${regex%\$}-[0-9]+\$")
+        fi
+    done
+    for regex in "${revision_patterns[@]}"; do
+        if [[ "$tag" =~ $regex ]]; then
+            printf '%s\n' "${BASH_REMATCH[1]}"
+            return 0
+        fi
+    done
+
+    # A dotted version followed by a numeric suffix needs a matching template
+    # or explicit input. The suffix alone must not become the package Version.
+    [[ ! "$tag" =~ [0-9]+\.[0-9][0-9A-Za-z._+~^]*-[0-9]+$ ]] || return 1
     if [[ "$tag" =~ ([0-9][0-9A-Za-z._+~^]*)$ ]]; then
         printf '%s\n' "${BASH_REMATCH[1]}"
         return 0
@@ -460,27 +499,32 @@ extract_rpm_version_from_tag() {
 }
 
 read_version_or_tag() {
+    local rules="$1" pkg_name="$2" inferred_template="$3"
     local input detected_version
 
     ENTERED_UPSTREAM_TAG=""
     SELECTED_PACKAGE_VERSION=""
 
     while true; do
-        read -r -p "New package version or upstream tag: " input
+        read -r -p "New package version or upstream tag: " input || return 1
         input="$(trim "$input")"
 
         if tag_exists_upstream "$input" "${UPSTREAM_TAGS[@]}"; then
-            ENTERED_UPSTREAM_TAG="$input"
-            detected_version="$(extract_rpm_version_from_tag "$input" || true)"
+            info "Upstream tag entered: $input"
+            detected_version="$(
+                extract_rpm_version_from_tag "$input" "$rules" "$pkg_name" "$inferred_template" || true
+            )"
             if rpm_version_is_valid "$detected_version"; then
-                SELECTED_PACKAGE_VERSION="$detected_version"
-                info "Upstream tag entered: $ENTERED_UPSTREAM_TAG"
-                info "Detected package version: $SELECTED_PACKAGE_VERSION"
-                return 0
+                info "Detected package version: $detected_version"
+            else
+                warn "Could not derive a valid RPM Version from tag '$input'."
+                read -r -p "RPM Version for this tag (or Enter to choose again): " detected_version || return 1
+                detected_version="$(trim "$detected_version")"
+                rpm_version_is_valid "$detected_version" || continue
             fi
-
-            warn "Could not derive a valid RPM Version from tag '$input'."
-            continue
+            ENTERED_UPSTREAM_TAG="$input"
+            SELECTED_PACKAGE_VERSION="$detected_version"
+            return 0
         fi
 
         if rpm_version_is_valid "$input"; then
