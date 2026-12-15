@@ -19,6 +19,7 @@ from .common import (
     output_arguments,
     paint,
     positive,
+    terminal_controls_enabled,
 )
 from .output import wrapped_parts
 from .watch import WatchQuit, check_quit, wait, watch_input
@@ -848,11 +849,7 @@ def display_tasks(args):
         else:
             if args.json and args.source:
                 rows = [with_sources(task) for task in rows]
-            if (
-                args.watch
-                and sys.stdout.isatty()
-                and color_enabled(args.color, sys.stdout)
-            ):
+            if args.watch and terminal_controls_enabled(sys.stdout):
                 print("\033[2J\033[H", end="")
             print(
                 json.dumps(rows, ensure_ascii=True, indent=2)

@@ -765,6 +765,21 @@ class TasksTest(unittest.TestCase):
         self.assertIn("previous successful snapshot is unchanged", err.getvalue())
         self.assertNotIn("\033", out.getvalue())
 
+    def test_watch_redraws_an_interactive_terminal_without_color(self):
+        args = arguments("task", "--watch", "--no-color")
+        for term, redraws in (("xterm", 2), ("dumb", 0)):
+            with (
+                self.subTest(term=term),
+                patch.dict(os.environ, {"TERM": term}),
+                patch.object(tasks, "snapshot", return_value=([], 0, [])),
+                patch.object(tasks, "wait", side_effect=[None, tasks.WatchQuit]),
+                streams() as (out, _),
+                patch.object(out, "isatty", return_value=True),
+            ):
+                self.assertEqual(tasks.main(args), 0)
+                self.assertEqual(out.getvalue().count("\033[2J\033[H"), redraws)
+                self.assertNotIn("\033[0m", out.getvalue())
+
     def test_malformed_response(self):
         for value in (
             [],

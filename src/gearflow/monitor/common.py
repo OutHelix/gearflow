@@ -55,14 +55,14 @@ def positive(value):
     raise argparse.ArgumentTypeError("must be a positive integer")
 
 
+def terminal_controls_enabled(stream):
+    return stream.isatty() and os.environ.get("TERM") != "dumb"
+
+
 def color_enabled(mode, stream):
     if mode != "auto":
         return mode == "always"
-    return (
-        stream.isatty()
-        and "NO_COLOR" not in os.environ
-        and os.environ.get("TERM") != "dumb"
-    )
+    return terminal_controls_enabled(stream) and "NO_COLOR" not in os.environ
 
 
 def paint(text, code, enabled):

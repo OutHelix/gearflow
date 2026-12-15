@@ -18,6 +18,7 @@ from .common import (
     output_arguments,
     paint,
     positive,
+    terminal_controls_enabled,
 )
 from .models import Result, vulnerability_result
 from .osv import osv_package
@@ -461,10 +462,7 @@ def package_results(packages, rules, args):
     finished = 0
     last_activity = time.monotonic()
     waiting_enabled = (
-        not args.no_progress
-        and not args.json
-        and sys.stderr.isatty()
-        and os.environ.get("TERM") != "dumb"
+        not args.no_progress and not args.json and terminal_controls_enabled(sys.stderr)
     )
     waiting_visible = False
     clear_waiting_line = "\r\033[2K"
