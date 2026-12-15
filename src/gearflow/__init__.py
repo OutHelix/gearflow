@@ -1,3 +1,3 @@
 """ALT Linux gear package update workflow."""
 
-__version__ = "0.0.7"
+__version__ = "0.0.8"

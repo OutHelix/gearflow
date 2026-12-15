@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.8 — 2026-12-15
+
+- Create and verify the spec changelog entry before building an upstream update.
+  Resume repairs a missing entry for the selected release.
+- Use `Updated to <version>.` for new spec changelog entries.
+
 ## 0.0.7 — 2026-12-15
 
 - Preview upstream tags, versions and gear rules with `update --plan`.
