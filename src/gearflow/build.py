@@ -145,7 +145,7 @@ def _check_log_destination(root: Path, destination: Path) -> None:
         raise BuildError(tracked.stderr.strip())
 
 
-def build_package(directory: str, log_file: str) -> int:
+def build_package(directory: str, log_file: str, *, rebuild: bool = False) -> int:
     """Run one build, returning its status with both streams redirected to the log."""
     try:
         destination = Path(log_file).expanduser().resolve()
@@ -179,7 +179,8 @@ def build_package(directory: str, log_file: str) -> int:
         try:
             if root is None:
                 raise BuildError(preflight_error or "Repository not found")
-            for command in ("gear", "hsh"):
+            builder = "hsh-rebuild" if rebuild else "hsh"
+            for command in ("gear", builder):
                 if shutil.which(command) is None:
                     raise BuildError(f"Required command not found: {command}")
             if not (root / ".gear/rules").is_file():
@@ -212,7 +213,8 @@ def build_package(directory: str, log_file: str) -> int:
                     relative_log,
                 )
             stage_changes(root)
-            return run_build_command(BUILD_COMMAND, root, output)
+            command = ["gear", "--commit", "--hasher", "--", builder, *HSH_OPTIONS]
+            return run_build_command(command, root, output)
         except (OSError, BuildError) as error:
             output.write(f"ERROR: {error}\n".encode())
             return 1

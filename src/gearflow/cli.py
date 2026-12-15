@@ -158,6 +158,9 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("directory", nargs="?", default=".", metavar="DIR")
     build.add_argument(
         "--log",
+    build.add_argument(
+        "--rebuild", action="store_true", help="use hsh-rebuild for a repeated build"
+    )
         required=True,
         metavar="FILE",
         help="overwrite FILE with build stdout/stderr; no terminal output",
@@ -201,7 +204,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if options.command == "build":
         from .build import build_package
 
-        return build_package(options.directory, options.log)
+        return build_package(options.directory, options.log, rebuild=options.rebuild)
     if options.command == "publish":
         return launch_update(["--publish-gitery-only", options.directory])
     if options.command == "update":

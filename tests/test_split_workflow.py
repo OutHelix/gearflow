@@ -288,6 +288,22 @@ class BuildTests(SplitWorkflowTest):
                 self.assertIn("ERROR:", result.stderr)
                 self.assertEqual(self.calls(), [])
 
+    def test_build_rebuild_passes_status_and_both_streams_to_the_log(self):
+        self.initial_package()
+        self.tool("gear", 'shift 3\nexec "$@"\n')
+        self.tool(
+            "hsh-rebuild",
+            "printf 'rebuild stdout\\n'\nprintf 'rebuild stderr\\n' >&2\nexit 23\n",
+        )
+        log = self.tool_dir / "rebuild.log"
+        result = self.command("build", ".", "--rebuild", "--log", str(log))
+        self.assertEqual(result.returncode, 23)
+        self.assertEqual((result.stdout, result.stderr), ("", ""))
+        self.assertEqual(
+            log.read_text().splitlines(), ["rebuild stdout", "rebuild stderr"]
+        )
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "source.txt")
+
 
 class PreparationTests(SplitWorkflowTest):
     def test_prepare_only_merges_updates_metadata_and_stops_before_build(self):
