@@ -166,9 +166,14 @@ def build_package(directory: str, log_file: str) -> int:
             print(f"ERROR: {error}", file=sys.stderr)
             return 1
     try:
-        output = destination.open("wb")
+        # Without a verified repository, we can't identify protected files.
+        output = destination.open("xb" if root is None else "wb")
     except OSError as error:
-        print(f"ERROR: Cannot open build log: {error}", file=sys.stderr)
+        if root is None and isinstance(error, FileExistsError):
+            print(f"ERROR: {preflight_error}", file=sys.stderr)
+            print(f"Existing build log was kept: {destination}", file=sys.stderr)
+        else:
+            print(f"ERROR: Cannot open build log: {error}", file=sys.stderr)
         return 1
     with output:
         try:

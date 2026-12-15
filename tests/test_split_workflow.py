@@ -266,6 +266,16 @@ class BuildTests(SplitWorkflowTest):
         self.assertIn("not a git repository", log.read_text().lower())
         self.assertEqual(self.calls(), [])
 
+    def test_invalid_repository_cannot_overwrite_an_existing_file(self):
+        existing = self.write("source.txt", "keep this file\n")
+        with tempfile.TemporaryDirectory(prefix="gearflow test ") as directory:
+            with patch.dict(self.env, {"GEARFLOW_TEST_REPOSITORY": directory}):
+                result = self.command("build", directory, "--log", str(existing))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not a git repository", result.stderr.lower())
+        self.assertEqual(existing.read_text(), "keep this file\n")
+        self.assertEqual(self.calls(), [])
+
     def test_build_cannot_overwrite_package_files_or_git_metadata(self):
         self.initial_package()
         for name in ("altlinux/demo.spec", ".git/config"):
