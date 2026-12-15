@@ -27,8 +27,12 @@ class GitWorkflowTests(RepositoryTest):
         self.commit()
         remote = self.repo / "upstream.git"
         self.git("init", "--bare", str(remote))
-        self.git("push", str(remote), "HEAD:refs/tags/release-2.0")
-        self.git("remote", "add", "upstream", str(remote))
+        self.assertSuccess(
+            self.shell(
+                'git push "$1" HEAD:refs/tags/release-2.0 && git remote add upstream "$1"',
+                str(remote),
+            )
+        )
 
         result = self.shell("fetch_upstream_tag release-2.0 </dev/null")
         self.assertEqual(result.returncode, 1)

@@ -47,6 +47,7 @@ def audit(event, args):
                 "tag",
                 "branch",
                 "switch",
+                "status",
             }
             local_fixture = (
                 local_repo
