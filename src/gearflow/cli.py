@@ -179,6 +179,12 @@ def parser() -> argparse.ArgumentParser:
     )
     return root
 
+    publish.add_argument(
+        "--replace",
+        nargs=2,
+        metavar=("BRANCH_OID", "TAG_OID"),
+        help="replace the release using the expected remote branch and tag object IDs",
+    )
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
@@ -206,7 +212,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         return build_package(options.directory, options.log, rebuild=options.rebuild)
     if options.command == "publish":
-        return launch_update(["--publish-gitery-only", options.directory])
+        replace = options.replace or []
+        if any(
+            not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) for oid in replace
+        ):
+            root.error("--replace requires two full Git object IDs")
+        return launch_update(["--publish-gitery-only", options.directory, *replace])
     if options.command == "update":
         target = options.target
         prefix = ["--prepare-only"] if options.prepare_only else []

@@ -67,8 +67,8 @@ Options:
       Add each missing source package once, keeping RDB build order. Exclude
       existing builds/rebuilds/copies/removals; existing rebuilds are not roots.
       Submit the whole rebuild list with one task add / SSH command.
-      Show the plan and ask before adding, then offer to run with the fixed
-      reason "New version". --dry-run only displays the plan.
+      Show the plan and ask before adding. Use task run to start the task.
+      --dry-run only displays the plan.
       Requires only Bash, ssh and Python; works outside a package repository.
       For unbuilt gear subtasks, use the repository basename until Girar knows
       the SRPM name. If they differ, build the task once and scan again.
@@ -106,11 +106,10 @@ Update workflow:
   Check/migrate layout -> select upstream version/tag -> fetch and merge tag
   -> update rules/spec/changelog -> gear-store-tags -> stage changes and build
   -> user confirmation -> gear-commit -> signed gear tag -> push to Gitery
-  -> standalone Girar build or add to an existing task.
+  -> add the source package to a new or existing Girar task.
 
-Standalone submission offers to add dependent rebuilds before starting the
-task. It always uses task new -> task add (source and optional rebuilds)
--> task run; ssh build is never used. RDB is queried against its target branch,
+Use task rebuild to add dependent packages and task run --message to start the
+task. RDB is queried against the target branch,
 with build and runtime reverse dependencies at depth 1 by default.
 This is a repository-based rebuild plan,
 not an ABI comparison against newly built task binaries. New source packages
@@ -118,8 +117,7 @@ absent from RDB cause an explicit error, not an empty "successful" scan.
 If interrupted while adding rebuilds, rerun --scan-task TASK: packages already
 present are skipped and existing rebuilds do not expand the scan recursively.
 Girar requires the reason when running the task, not when adding a rebuild.
-All task run commands here pass "New version" through stdin with -m -.
-If starting later manually, use the printed command with that same reason.
+Task run passes the supplied reason through stdin with -m -.
 
 Environment variables (defaults):
   TARGET_BRANCH           sisyphus
@@ -175,7 +173,7 @@ main() {
     fi
 
     case "${1:-}" in
-        --publish-gitery-only|--prepare-package|--check-layout|--migrate-layout|--resume|--resume-after-merge|--resume-status|--progress|--clear-resume|--continue|--continue-update|--continue-fix|--scan-task) ;;
+        --publish-gitery-only|--prepare-package|--check-layout|--migrate-layout|--resume|--resume-after-merge|--resume-status|--progress|--clear-resume|--continue|--continue-update|--continue-fix|--scan-task|--run-task) ;;
         -*) printf 'ERROR: Unknown option: %s. See %s --help.\n' "$1" "${GEARFLOW_PROGRAM:-gearflow}" >&2; return 2 ;;
     esac
 
@@ -185,8 +183,14 @@ main() {
     export SCRIPT_INVOKED_AS
 
     if [[ "${1:-}" == --publish-gitery-only ]]; then
-        (( $# <= 2 )) || die "Usage: gearflow publish [DIR] --gitery-only"
-        publish_gitery_only "${2:-.}"
+        (( $# <= 2 || $# == 4 )) || die "Usage: gearflow publish [DIR] --gitery-only [--replace BRANCH_OID TAG_OID]"
+        publish_gitery_only "${2:-.}" "${3:-}" "${4:-}"
+        return
+    fi
+
+    if [[ "${1:-}" == --run-task ]]; then
+        (( $# == 3 )) || die "Usage: gearflow task run TASK --message TEXT"
+        run_girar_task "$2" "$3"
         return
     fi
 

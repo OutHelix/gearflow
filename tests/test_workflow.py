@@ -240,6 +240,16 @@ class TaskScanTests(RepositoryTest):
             'TASK_FIXTURE="$1"; '
             'girar_ssh() { if [[ "$1 $2" == "task show" ]]; then cat "$TASK_FIXTURE"; '
             'else printf "%s\\n" "$*" >> calls; fi; }; '
+    def test_task_run_passes_the_explicit_message_via_stdin(self):
+        result = self.shell(
+            'girar_ssh() { printf "<%s>\\n" "$@"; cat; }; '
+            'main --run-task 123 "  reason with spaces  "'
+        )
+        self.assertSuccess(result)
+        self.assertIn(
+            "<task>\n<run>\n<-m>\n<->\n<123>\n  reason with spaces  \n", result.stdout
+        )
+
             'query_rebuild_candidates() { printf "%s\\n" new-first new-second new-first; }; '
             "ask_yes_no() { return 0; }; scan_task_rebuilds 123",
             str(fixture),

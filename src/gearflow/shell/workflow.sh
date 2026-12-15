@@ -3,11 +3,20 @@
 
 run_saved_update() {
     local rules=.gear/rules spec current_head parent answer tag_commit gitery_only=0 mode rc
+    local lease="" branch_oid tag_oid branch_ref tag_ref
     if mode="$(git config --local --bool --get gearflow.gitery-only)"; then
         [[ "$mode" != true ]] || gitery_only=1
     else
         rc=$?
         (( rc == 1 )) || die "Invalid Gitery-only publication setting"
+    fi
+    if (( gitery_only )) && lease="$(git config --local --get gearflow.publish-lease)"; then
+        [[ "$lease" =~ ^([0-9a-f]{40}|[0-9a-f]{64})\ ([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
+            || die "Invalid saved publication lease"
+        branch_oid="${BASH_REMATCH[1]}"
+        tag_oid="${BASH_REMATCH[2]}"
+    else
+        lease=""
     fi
     if (( ${PREPARE_ONLY:-0} )); then
         case "$RESUME_STAGE" in
@@ -148,7 +157,7 @@ run_saved_update() {
                 ;;
             tag)
                 RESUME_GEAR_TAG="$RESUME_VERSION-$RESUME_RELEASE"
-                if (( gitery_only )); then
+                if [[ -n "$lease" ]]; then
                     need_cmd gear-create-tag
                     log "Creating or replacing signed gear tag: $RESUME_GEAR_TAG"
                     gear-create-tag --force
@@ -177,10 +186,22 @@ run_saved_update() {
                 else
                     git remote add origin "gitery:packages/$RESUME_PACKAGE"
                 fi
+                branch_ref="refs/heads/$TARGET_BRANCH"
+                tag_ref="refs/tags/$RESUME_GEAR_TAG"
+                if [[ -n "$lease" ]]; then
+                    log "Replacing branch and tag with their saved leases"
+                    git push --atomic -u --no-follow-tags \
+                        --force-with-lease="$branch_ref:$branch_oid" \
+                        --force-with-lease="$tag_ref:$tag_oid" origin \
+                        "$branch_ref:$branch_ref" "$tag_ref:$tag_ref"
+                    advance_resume_stage girar
+                    continue
+                fi
                 if [[ "$RESUME_STAGE" == push-branch ]]; then
                     log "Pushing branch: $TARGET_BRANCH"
                     if (( gitery_only )); then
-                        git push -u --no-follow-tags origin "+refs/heads/$TARGET_BRANCH:refs/heads/$TARGET_BRANCH"
+                        git push --dry-run --no-follow-tags origin "$tag_ref:$tag_ref"
+                        git push -u --no-follow-tags origin "$branch_ref:$branch_ref"
                     else
                         git push -u origin "$TARGET_BRANCH"
                     fi
@@ -188,7 +209,7 @@ run_saved_update() {
                 else
                     log "Pushing gear tag: $RESUME_GEAR_TAG"
                     if (( gitery_only )); then
-                        git push --no-follow-tags origin "+refs/tags/$RESUME_GEAR_TAG:refs/tags/$RESUME_GEAR_TAG"
+                        git push --no-follow-tags origin "$tag_ref:$tag_ref"
                     else
                         git push origin "$RESUME_GEAR_TAG"
                     fi

@@ -10,7 +10,13 @@ head_is_gear_commit() {
 
 publish_gitery_only() {
     local repo_path="${1:-.}" root package spec version release head name
+    local branch_oid="${2:-}" tag_oid="${3:-}"
     local next_stage=""
+    if [[ -n "$branch_oid$tag_oid" ]]; then
+        [[ "$branch_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && \
+           "$tag_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
+            || die "Replacement requires full remote branch and tag object IDs"
+    fi
     need_cmd git
     root="$(git -C "$repo_path" rev-parse --show-toplevel 2>/dev/null)" \
         || die "Not a Git repository: $repo_path"
@@ -26,6 +32,8 @@ publish_gitery_only() {
             build|commit|tag|push-branch|push-tag|girar) ;;
             *) die "Cannot publish at stage '$RESUME_STAGE'; finish preparation first or check the previous Girar submission" ;;
         esac
+        [[ -z "$branch_oid" || "$RESUME_STAGE" != girar ]] \
+            || die "The package was already pushed; finish this publication before replacing it"
     else
         package="$(basename "$root")"
         [[ -f .gear/rules ]] || die ".gear/rules not found"
@@ -92,6 +100,9 @@ publish_gitery_only() {
     esac
     # This survives failed tag creation/push and is honored by ordinary resume.
     git config --local --replace-all gearflow.gitery-only true
+    if [[ -n "$branch_oid" ]]; then
+        git config --local --replace-all gearflow.publish-lease "$branch_oid $tag_oid"
+    fi
     [[ -z "$next_stage" ]] || advance_resume_stage "$next_stage"
     run_saved_update
 }

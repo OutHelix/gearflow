@@ -24,6 +24,9 @@ clear_gitery_only_intent() {
     if git config --local --get gearflow.gitery-only >/dev/null 2>&1; then
         git config --local --unset-all gearflow.gitery-only
     fi
+    if git config --local --get gearflow.publish-lease >/dev/null 2>&1; then
+        git config --local --unset-all gearflow.publish-lease
+    fi
 }
 
 resume_fields() {

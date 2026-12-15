@@ -39,14 +39,16 @@ girar_ssh() {
 }
 
 show_girar_run_command() {
-    printf "  printf '%%s\\\\n' 'New version' | ssh %q task run -m - %q\n" \
-        "$GYLE_HOST" "$1"
+    printf '  %s task run %q --message "your reason"\n' "$SCRIPT_INVOKED_AS" "$1"
 }
 
 run_girar_task() {
-    log "Running Girar task #$1 (reason: New version)"
+    [[ "$1" =~ ^[1-9][0-9]*$ ]] || die "Task number must be a positive integer"
+    [[ "$2" =~ [^[:space:]] ]] || die "A nonempty task message is required"
+    need_cmd ssh
+    log "Running Girar task #$1"
     # -m - is supported by Girar and avoids SSH word-splitting of the reason.
-    printf '%s\n' 'New version' | girar_ssh task run -m - "$1"
+    printf '%s\n' "$2" | girar_ssh task run -m - "$1"
 }
 
 # Read the live text output: --json serves asynchronously generated info.json.
@@ -137,12 +139,8 @@ scan_task_mode() {
     fi
     scan_task_rebuilds "$task" "$dry_run"
     if (( ! dry_run )); then
-        if ask_yes_no "Run task #$task with reason 'New version'"; then
-            run_girar_task "$task"
-        else
-            info "When ready, run the task with the required reason:"
-            show_girar_run_command "$task"
-        fi
+        info "When ready, run the task with the required reason:"
+        show_girar_run_command "$task"
     fi
 }
 
@@ -150,17 +148,12 @@ handle_girar() {
     local package="$1"
     local gear_tag="$2"
     local task subtask
-    local add_rebuilds=0
 
     # Reject unsupported tokens before creating a task on the server.
     validate_girar_arguments "$package" "$gear_tag" "$TARGET_BRANCH" || return
 
     printf '\n'
     if ask_yes_no "Is this package standalone"; then
-        if ask_yes_no "Look up dependent packages for rebuild in the same task"; then
-            need_cmd "$GEARFLOW_PYTHON"
-            add_rebuilds=1
-        fi
         log "Creating standalone task in $TARGET_BRANCH"
         task="$(girar_ssh task new "$TARGET_BRANCH" </dev/null)" \
             || die "Task creation failed; check Girar before retrying submission."
@@ -171,10 +164,7 @@ handle_girar() {
         girar_ssh task add "$task" repo "packages/$package" "$gear_tag" </dev/null \
             || die "Could not add source build to task #$task; check Girar before retrying."
         info "Source build added. Recovery: $SCRIPT_INVOKED_AS --scan-task $task"
-        if (( add_rebuilds )); then
-            scan_task_rebuilds "$task"
-        fi
-        run_girar_task "$task"
+        show_girar_run_command "$task"
         return 0
     fi
 
@@ -198,6 +188,6 @@ handle_girar() {
         info "ssh $GYLE_HOST task add $task repo $package $gear_tag"
         girar_ssh task add "$task" repo "$package" "$gear_tag" </dev/null
     fi
-    info "When ready, run the task with reason 'New version':"
+    info "When ready, run the task with the required reason:"
     show_girar_run_command "$task"
 }

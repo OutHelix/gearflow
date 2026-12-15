@@ -410,7 +410,7 @@ class PublicationTests(SplitWorkflowTest):
         self.git("switch", "sisyphus")
 
         result = self.command("publish", ".", "--gitery-only")
-        self.assertSuccess(result)
+        self.assertNotEqual(result.returncode, 0)
         self.assertIn("Packaging commit already exists", result.stdout)
         self.assertEqual(self.calls(), ["tag"])
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
@@ -419,6 +419,7 @@ class PublicationTests(SplitWorkflowTest):
         self.assertNotEqual(new_tag, old_tag)
         self.assertEqual(self.git("rev-parse", "refs/tags/1.0-alt1^{commit}"), head)
         self.assertEqual((remote / "refs/tags/1.0-alt1").read_text().strip(), new_tag)
+        old_branch = self.git("rev-parse", "HEAD")
 
     def test_failed_push_can_resume_without_recommitting_or_submitting_to_girar(self):
         self.initial_package()
@@ -429,6 +430,20 @@ class PublicationTests(SplitWorkflowTest):
         )
         hook.chmod(0o755)
         result = self.command("publish", ".", "--gitery-only")
+        self.assertEqual(self.git("rev-parse", "refs/tags/1.0-alt1"), old_tag)
+        mismatch = self.command(
+            "publish", ".", "--gitery-only", "--replace", old_branch, head
+        )
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertEqual(
+            (remote / "refs/heads/sisyphus").read_text().strip(), old_branch
+        )
+        self.assertEqual((remote / "refs/tags/1.0-alt1").read_text().strip(), old_tag)
+
+        result = self.command(
+            "publish", ".", "--gitery-only", "--replace", old_branch, old_tag
+        )
+        self.assertSuccess(result)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.git("config", "--get", "gearflow.gitery-only"), "true")
         self.assertIn(

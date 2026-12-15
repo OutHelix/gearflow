@@ -44,6 +44,11 @@ def parser(prog="repokeep", check_command="update"):
         rebuild.add_argument(
             "--version", action="version", version="%(prog)s " + __version__
         )
+        task_run = actions.add_parser(
+            "run", help="start a Girar task with an explicit reason"
+        )
+        task_run.add_argument("task_id", type=_task_id, metavar="TASK")
+        task_run.add_argument("--message", required=True, metavar="TEXT")
     return root, {
         check_command: update_parser,
         "task": task_parser,
@@ -67,6 +72,10 @@ def run(argv=None, *, prog="repokeep", check_command="update"):
         if args.dry_run:
             workflow_args.append("--dry-run")
         return launch_update(workflow_args)
+    if args.task_action == "run":
+        from ..cli import launch_update
+
+        return launch_update(["--run-task", args.task_id, args.message])
     tasks.validate_args(
         args, commands["show"] if args.task_action == "show" else selected
     )
