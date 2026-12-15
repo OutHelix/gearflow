@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.7 — 2026-12-15
+
+- Preview upstream tags, versions and gear rules with `update --plan`.
+- Keep prepared progress after a technical commit with `update --accept-head`.
+- Repeat a local build with `build --rebuild` and the same log behavior.
+- Make Gitery publication non-forcing by default. Replace a published release
+  explicitly with leases for both remote refs.
+- Add `task run --message` and keep Girar rebuild submission separate from task execution.
+- Show additional task architectures, hide major-only updates on request, and
+  improve terminal redraws and upstream tag detection.
+
 ## 0.0.6 — 2026-11-25
 
 - Build the selected package, initialize hasher once, and build dependencies

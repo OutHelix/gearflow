@@ -57,9 +57,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
+          asset_count=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')
           mkdir assets
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir assets --skip-existing
+          if (( asset_count > 0 )); then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir assets --skip-existing
+          fi
           cp binary/gearflow-linux-x86_64 assets/
           (
             cd assets
