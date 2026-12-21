@@ -57,6 +57,7 @@ def run_build_command(
                 terminal = sys.stdout.buffer
                 while chunk := process.stdout.read1(65536):
                     output.write(chunk)
+                    output.flush()
                     if terminal is not None:
                         try:
                             terminal.write(chunk)
@@ -145,8 +146,10 @@ def _check_log_destination(root: Path, destination: Path) -> None:
         raise BuildError(tracked.stderr.strip())
 
 
-def build_package(directory: str, log_file: str, *, rebuild: bool = False) -> int:
-    """Run one build, returning its status with both streams redirected to the log."""
+def build_package(
+    directory: str, log_file: str, *, rebuild: bool = False, tee: bool = False
+) -> int:
+    """Run one build and write both streams to the log and optionally stdout."""
     try:
         destination = Path(log_file).expanduser().resolve()
     except (OSError, RuntimeError) as error:
@@ -214,10 +217,15 @@ def build_package(directory: str, log_file: str, *, rebuild: bool = False) -> in
                 )
             stage_changes(root)
             command = ["gear", "--commit", "--hasher", "--", builder, *HSH_OPTIONS]
-            return run_build_command(command, root, output)
+            return run_build_command(command, root, output, tee=tee)
         except (OSError, BuildError) as error:
-            output.write(f"ERROR: {error}\n".encode())
+            message = f"ERROR: {error}\n"
+            output.write(message.encode())
+            if tee:
+                print(message, end="", file=sys.stderr, flush=True)
             return 1
         except KeyboardInterrupt:
             output.write(b"Build interrupted.\n")
+            if tee:
+                print("Build interrupted.", file=sys.stderr, flush=True)
             return 130

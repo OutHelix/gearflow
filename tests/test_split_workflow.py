@@ -305,6 +305,35 @@ class BuildTests(SplitWorkflowTest):
             log.read_text().splitlines(), ["rebuild stdout", "rebuild stderr"]
         )
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "source.txt")
+        result = self.command("build", ".", "--rebuild", "--log", str(log), "--tee")
+        self.assertEqual(result.returncode, 23)
+        self.assertEqual(result.stdout, log.read_text())
+        self.assertEqual(result.stderr, "")
+
+    def test_build_tee_streams_both_outputs_and_preserves_exit_status(self):
+        self.initial_package()
+        log = self.tool_dir / "build.log"
+        for status in (0, 43):
+            with self.subTest(status=status):
+                self.env["GEARFLOW_TEST_BUILD_RC"] = str(status)
+                result = self.command("build", ".", "--log", str(log), "--tee")
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout, log.read_text())
+                self.assertEqual(
+                    result.stdout.splitlines(),
+                    ["gear stdout", "gear stderr", "hasher stdout", "hasher stderr"],
+                )
+
+    def test_build_tee_reports_preflight_failure_in_terminal_and_log(self):
+        log = self.tool_dir / "build.log"
+        with tempfile.TemporaryDirectory(prefix="gearflow test ") as directory:
+            with patch.dict(self.env, {"GEARFLOW_TEST_REPOSITORY": directory}):
+                result = self.command("build", directory, "--log", str(log), "--tee")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, log.read_text())
+        self.assertIn("not a git repository", result.stderr.lower())
 
 
 class PreparationTests(SplitWorkflowTest):

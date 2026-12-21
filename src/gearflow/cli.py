@@ -162,10 +162,15 @@ def parser() -> argparse.ArgumentParser:
         "--rebuild", action="store_true", help="use hsh-rebuild for a repeated build"
     )
     build.add_argument(
+        "--tee",
+        action="store_true",
+        help="show build output while writing it to the log",
+    )
+    build.add_argument(
         "--log",
         required=True,
         metavar="FILE",
-        help="overwrite FILE with build stdout/stderr; no terminal output",
+        help="overwrite FILE with build stdout/stderr; use --tee to also display it",
     )
 
     publish = commands.add_parser(
@@ -212,7 +217,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if options.command == "build":
         from .build import build_package
 
-        return build_package(options.directory, options.log, rebuild=options.rebuild)
+        return build_package(
+            options.directory, options.log, rebuild=options.rebuild, tee=options.tee
+        )
     if options.command == "publish":
         replace = options.replace or []
         if any(
