@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9 — 2026-12-21
+
+- Add `build --tee` to show build output while saving it to the log.
+
 ## 0.0.8 — 2026-12-15
 
 - Create and verify the spec changelog entry before building an upstream update.
