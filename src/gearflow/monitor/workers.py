@@ -9,6 +9,10 @@ from .upstream import Client
 from .watch import check_quit
 
 
+class HTMLResponse(CheckError):
+    """The endpoint returned an interstitial page rather than task data."""
+
+
 def worker_entry(connection, action, payload, args):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     if hasattr(os, "setsid"):
@@ -18,11 +22,18 @@ def worker_entry(connection, action, payload, args):
         if action == "request":
             endpoint, parameters = payload
             value = client.json(endpoint, **parameters)
-        elif action == "json-url":
+        elif action in ("json-url", "progress-url"):
+            body = client.request(payload)
+            if body.lstrip().startswith("<"):
+                connection.send(("html", "Expected JSON but received an HTML page"))
+                return
             try:
-                value = json.loads(client.request(payload))
+                value = json.loads(body)
             except ValueError:
-                raise CheckError("invalid JSON from Taskoteka API") from None
+                source = (
+                    "Taskoteka API" if action == "json-url" else "ALTRepo task progress"
+                )
+                raise CheckError("invalid JSON from " + source) from None
         elif action == "task-status":
             from .task_status import load_status
 
@@ -100,6 +111,8 @@ def receive_worker(worker, progress=False):
         raise CheckError("worker exited without a result") from None
     if not success:
         raise CheckError(value)
+    if success == "html":
+        raise HTMLResponse(value)
     if success == "progress":
         if not progress:
             raise CheckError("unexpected progress from API worker")

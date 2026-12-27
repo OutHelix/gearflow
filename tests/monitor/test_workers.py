@@ -40,6 +40,8 @@ def server():
                 data = json.dumps([summary]).encode()
             elif path == "/tasks/435564":
                 data = json.dumps(detail).encode()
+            elif path == "/tasks/437142":
+                data = b"<!doctype html><title>browser verification</title>"
             elif path == "/progress/435564":
                 data = json.dumps(
                     {
@@ -204,6 +206,24 @@ class WorkersTest(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual(rows[0]["failed_check"], "Noarch check")
         self.assertEqual(requests, ["/progress/437142", "/437142/logs/events.1.1.log"])
+
+    def test_browser_page_from_taskoteka_uses_matching_single_progress_record(self):
+        args = arguments("task", "-m", "majioa", "show", "437142")
+        with (
+            server() as (url, requests),
+            patch.object(tasks, "API", url),
+            patch.object(task_status, "API", url + "/progress/"),
+        ):
+            rows, total, warnings = tasks.snapshot(args)
+        self.assertEqual(requests, ["/tasks/437142", "/progress/437142"])
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0]["stage"], "Noarch check")
+        self.assertIsNone(rows[0]["failed_check"])
+        self.assertEqual(rows[0]["subtasks"]["40"]["build"]["i586"], "built")
+        self.assertIn("gem-setup", tasks.packages(rows[0]))
+        self.assertIn("partial ALTRepo", warnings[0])
+        with self.assertRaises(CheckError):
+            task_status.from_progress(fixture("altrepo-progress-437142"), 123)
 
     def test_detail_failure_keeps_names_and_rejects_mismatches(self):
         rows = fixture("taskoteka-list")[:1]

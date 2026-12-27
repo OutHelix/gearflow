@@ -9,12 +9,14 @@ import urllib.parse
 from collections import Counter, deque
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
+from functools import partial
 
 from . import task_status
 from .common import (
     CheckError,
     clean,
     color_enabled,
+    list_filters,
     maintainer_login,
     output_arguments,
     paint,
@@ -22,12 +24,25 @@ from .common import (
     terminal_controls_enabled,
 )
 from .output import wrapped_parts
-from .watch import WatchQuit, check_quit, wait, watch_input
-from .workers import receive_worker, request_worker, start_worker, stop_workers
+from .watch import WatchQuit, WatchScreen, check_quit, wait, watch_input
+from .workers import (
+    HTMLResponse,
+    receive_worker,
+    request_worker,
+    start_worker,
+    stop_workers,
+)
 
 API = "https://git.altlinux.org/tasks/api"
+FINISHED = frozenset({"DONE", "TESTED", "FAILED", "EPERM", "SWEPT"})
 ARCHITECTURES = ("x86_64", "i586", "aarch64")
-COMMON_ARCH_BRANCHES = ("sisyphus", "p11", "c10f2")
+BRANCH_ARCHITECTURES = {
+    "sisyphus": ARCHITECTURES,
+    "p11": ARCHITECTURES,
+    "c10f2": ARCHITECTURES,
+    "p10": (*ARCHITECTURES, "armh"),
+    "c9f2": (*ARCHITECTURES, "armh"),
+}
 STATE_COLORS = {
     "NEW": "36",
     "AWAITING": "36",
@@ -76,10 +91,12 @@ def subtask_approvals(subtask):
     return result
 
 
-def normalize(value):
+def normalize(value, *, enriched=False):
     if not isinstance(value, dict):
         raise CheckError("expected a task object")
     task = dict(value)
+    if not enriched:
+        task.pop("_issues", None)
     identifier = task.get("id")
     if identifier is None or identifier is False:
         identifier = task.get("taskid")
@@ -256,6 +273,11 @@ def select_tasks(values, args):
             continue
         if args.branch != "ALL" and task["repo"].lower() not in args.branch.split(","):
             continue
+        # A watched task may leave the original state/date/package filter.
+        if getattr(args, "watch_ids", None) is not None:
+            if task["id"] in args.watch_ids:
+                selected.append(task)
+            continue
         excluded_state = (
             task["state"] not in args.state if args.state else task["state"] == "DONE"
         )
@@ -303,46 +325,19 @@ def configure_parser(parser):
         "Defaults for lists: all branches, "
         "all states except DONE, latest build log first. Package filters select tasks; all "
         "their packages remain visible. Output adapts to terminal width. "
-        "Stages appear for BUILDING and failed checks for FAILED tasks. "
+        "Show the current stage for BUILDING. A last stage without a confirmed "
+        "failure is labelled separately for FAILED. "
         "TEST means no automatic commit."
     )
     parser.epilog = (
         "Only tasks still available in the API are listed; this is not a complete archive. "
         "Exit codes: 0 success (including no matches), 1 API/detail error, 2 invalid options. "
-        "Architecture colors: green built/cached, red failed, gray skipped/waiting/no data/unknown; "
+        "Architecture colors: green built/cached, red ! failed, * building, gray skipped/waiting/no data/unknown; "
         "excluded architectures are gray and struck through."
     )
     if hasattr(parser, "color"):
         parser.color = False
-    parser.add_argument(
-        "-m",
-        "--maintainer",
-        type=maintainer_login,
-        help="task owner, not subtask author or package ACL member; required for lists",
-    )
-    parser.add_argument(
-        "-b",
-        "-r",
-        "--branch",
-        "--repo",
-        default="ALL",
-        help="branch, comma-separated branches or ALL (default: ALL)",
-    )
-    parser.add_argument(
-        "-s",
-        "--state",
-        action="append",
-        default=[],
-        help="comma-separated states; repeatable; explicitly select DONE here",
-    )
-    parser.add_argument(
-        "-p",
-        "--package",
-        action="append",
-        default=[],
-        metavar="PATTERN",
-        help="case-insensitive substring or quoted '*'/'?' glob; repeatable (OR)",
-    )
+    list_filters(parser)
     parser.add_argument(
         "-n",
         "--limit",
@@ -384,15 +379,7 @@ def configure_parser(parser):
         action="store_true",
         help="show architectures, sources and approvals (--arch --source --approvals)",
     )
-    parser.add_argument(
-        "-w",
-        "--watch",
-        type=uint,
-        nargs="?",
-        const=30,
-        default=None,
-        help="refresh every N seconds (default: 30; minimum: 3); press q or Ctrl+C to stop",
-    )
+    watch_option(parser)
     parser.add_argument(
         "--timeout",
         type=positive,
@@ -401,6 +388,29 @@ def configure_parser(parser):
     )
     output_arguments(
         parser, "output a JSON array (details with --arch, --source or --all)"
+    )
+
+
+def watch_option(parser, default=None):
+    for flag, help_text in (
+        ("--compact", "one line per task (minify arrays with --json)"),
+        ("--failed", "show failed tasks and only affected subtasks, including checks"),
+        ("--until-finished", "with -w, stop when the initially selected tasks finish"),
+    ):
+        parser.add_argument(
+            flag,
+            action="store_true",
+            default=argparse.SUPPRESS if default == argparse.SUPPRESS else False,
+            help=help_text,
+        )
+    parser.add_argument(
+        "-w",
+        "--watch",
+        type=uint,
+        nargs="?",
+        const=30,
+        default=default,
+        help="refresh every N seconds (default: 30, minimum: 3), scroll with j/k, stop with q or Ctrl+C",
     )
 
 
@@ -416,6 +426,7 @@ def configure_show_parser(parser):
     if hasattr(parser, "color"):
         parser.color = False
     parser.add_argument("task_id", type=positive, metavar="ID", help="positive task ID")
+    watch_option(parser, argparse.SUPPRESS)
     parser.add_argument(
         "-m",
         "--maintainer",
@@ -454,6 +465,25 @@ def validate_args(args, parser):
     args.arch = args.arch or args.all
     args.source = args.source or args.all
     args.approvals = args.approvals or args.all
+    validate_filters(args, parser)
+    if args.watch is not None and args.watch < 3:
+        parser.error("--watch interval must be at least 3 seconds")
+    args.watch = args.watch or 0
+    if args.watch and args.json:
+        parser.error("--watch and --json cannot be combined")
+    if args.until_finished and not args.watch:
+        parser.error(
+            "--until-finished requires -w, e.g. gearflow task show 123 -w 5 --until-finished"
+        )
+    args.since = ""
+    if args.days:
+        try:
+            args.since = (date.today() - timedelta(days=args.days - 1)).isoformat()
+        except (OverflowError, ValueError):
+            parser.error("--days value is too large")
+
+
+def validate_filters(args, parser):
     branch = re.sub(r"\s+", "", args.branch).lower()
     if not re.fullmatch(r"[a-z0-9_.-]+(?:,[a-z0-9_.-]+)*", branch):
         parser.error("--branch: expected a branch or comma-separated list")
@@ -471,17 +501,10 @@ def validate_args(args, parser):
     if any(not pattern for pattern in args.package):
         parser.error("--package must not be empty")
 
-    if args.watch is not None and args.watch < 3:
-        parser.error("--watch interval must be at least 3 seconds")
-    args.watch = args.watch or 0
-    if args.watch and args.json:
-        parser.error("--watch and --json cannot be combined")
-    args.since = ""
-    if args.days:
-        try:
-            args.since = (date.today() - timedelta(days=args.days - 1)).isoformat()
-        except (OverflowError, ValueError):
-            parser.error("--days value is too large")
+    if args.failed and not getattr(args, "until_finished", False):
+        if args.state and "FAILED" not in args.state:
+            parser.error("--failed requires FAILED in the selected states")
+        args.state = ["FAILED"]
 
 
 def request_json(args, url):
@@ -501,7 +524,12 @@ def fetch_task_data(rows, args, status=False):
                 task = pending.popleft()
                 worker = start_worker(
                     "task-status" if status else "json-url",
-                    (task, task_status.API + str(task["id"]), task_status.TASKS)
+                    (
+                        task,
+                        task_status.API + str(task["id"]),
+                        task_status.TASKS,
+                        args.failed or (args.compact and not args.json),
+                    )
                     if status
                     else API + "/tasks/" + str(task["id"]),
                     args,
@@ -519,7 +547,7 @@ def fetch_task_data(rows, args, status=False):
                                 warnings.append(
                                     f"warning: #{task['id']}: {clean(warning)}."
                                 )
-                        detail = normalize(value)
+                        detail = normalize(value, enriched=status)
                         if (
                             detail["id"] != task["id"]
                             or detail["owner"].lower() != args.maintainer
@@ -559,9 +587,30 @@ def fetch_statuses(rows, args):
     return fetch_task_data(rows, args, status=True)
 
 
+def matching_tasks(args):
+    query = urllib.parse.urlencode(
+        {"user": args.maintainer, "repo": args.branch, "state": "ALL"}
+    )
+    return select_tasks(request_json(args, API + "/tasks?" + query), args)
+
+
 def snapshot(args):
     if args.task_action == "show":
-        task = normalize(request_json(args, API + "/tasks/" + str(args.task_id)))
+        fallback = False
+        try:
+            data = request_json(args, API + "/tasks/" + str(args.task_id))
+        except HTMLResponse:
+            # A single progress record identifies the task. An ALTRepo search
+            # cannot replace an owner's complete Taskoteka listing.
+            progress = request_worker(
+                "progress-url",
+                task_status.API + str(args.task_id),
+                args,
+                "ALTRepo task progress timed out",
+            )
+            data = task_status.from_progress(progress, args.task_id)
+            fallback = True
+        task = normalize(data)
         if task["id"] != args.task_id:
             raise CheckError("task details do not match requested ID")
         owner = task["owner"].lower()
@@ -570,14 +619,19 @@ def snapshot(args):
                 f"task #{args.task_id} is owned by {task['owner']}, not {args.maintainer}"
             )
         args.maintainer, args.branch = owner, task["repo"]
+        if fallback:
+            return (
+                [task],
+                1,
+                ["warning: Taskoteka returned HTML. Showing partial ALTRepo data."],
+            )
         rows, warnings = fetch_statuses([task], args)
         return rows, 1, warnings
-    query = urllib.parse.urlencode(
-        {"user": args.maintainer, "repo": args.branch, "state": "ALL"}
-    )
-    selected = select_tasks(request_json(args, API + "/tasks?" + query), args)
+    selected = matching_tasks(args)
     total = len(selected)
     rows = selected[: args.limit] if args.limit else selected
+    if args.until_finished and not hasattr(args, "watch_ids"):
+        args.watch_ids = {row["id"] for row in rows}
     warnings = []
     if (args.arch or args.source or args.approvals) and rows:
         rows, warnings = fetch_details(rows, args)
@@ -594,18 +648,12 @@ def snapshot(args):
 
 
 def task_architectures(task, entries):
-    observed = set()
-    for _, _, subtask in entries:
-        build = (subtask or {}).get("build")
-        if isinstance(build, dict):
-            observed.update(
-                name
-                for name in build
-                if isinstance(name, str)
-                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name)
-            )
-    if task["repo"].lower() in COMMON_ARCH_BRANCHES:
-        observed.update(ARCHITECTURES)
+    observed = task_status.build_architectures(subtask for _, _, subtask in entries)
+    observed.update(BRANCH_ARCHITECTURES.get(task["repo"].lower(), ()))
+    if isinstance(task.get("architectures"), list):
+        observed.update(
+            name for name in task["architectures"] if task_status.valid_arch(name)
+        )
     return [arch for arch in ARCHITECTURES if arch in observed] + sorted(
         observed.difference(ARCHITECTURES)
     )
@@ -618,6 +666,7 @@ def subtask_parts(subtask, architectures, approvals):
         ArchStatus.EXCLUDED: "9;90",
     }
     parts = []
+    build = (subtask or {}).get("build")
     for architecture in architectures:
         if parts:
             parts.append(("  ", None))
@@ -627,6 +676,11 @@ def subtask_parts(subtask, architectures, approvals):
                 colors.get(arch_status(subtask, architecture), "90"),
             )
         )
+        status = build.get(architecture) if isinstance(build, dict) else None
+        if status == "building":
+            parts.append(("*", "1;36"))
+        elif status == "failed":
+            parts.append(("!", "1;31"))
     if approvals:
         entries = []
         for field, label, code in (
@@ -653,6 +707,100 @@ def subtask_parts(subtask, architectures, approvals):
     return parts
 
 
+def stage_text(task):
+    if task["state"] == "BUILDING":
+        return task.get("stage")
+    if task["state"] != "FAILED":
+        return None
+    if task.get("failed_check"):
+        checks = task.get("failed_checks")
+        if isinstance(checks, list) and all(isinstance(s, str) for s in checks):
+            return ", ".join(checks) or task["failed_check"]
+        return task["failed_check"]
+    if task.get("stage") == task_status.STAGES["task-build"] and any(
+        activity(task, subtask)
+        for subtask in (task.get("subtasks") or {}).values()
+        if isinstance(subtask, dict)
+    ):
+        return task_status.STAGES["task-build"]
+    # The last reported stage is not evidence that the check failed.
+    if task.get("stage"):
+        return "Last stage: " + task_clean(task["stage"])
+    return None
+
+
+def activity_arches(task, subtask):
+    build = subtask.get("build")
+    if (
+        task["state"] not in task_status.STATES
+        or task.get("stage") != task_status.STAGES["task-build"]
+        or not isinstance(build, dict)
+    ):
+        return []
+    state = task["state"].lower()
+    return sorted(
+        arch
+        for arch, status in build.items()
+        if status == state and task_status.valid_arch(arch)
+    )
+
+
+def activity(task, subtask):
+    names = activity_arches(task, subtask)
+    return f"  [{task['state'].lower()} on {', '.join(names)}]" if names else ""
+
+
+def failed_view(task):
+    """Keep global checks even if no specific subtask was identified."""
+    from .task_reports import failure_items
+
+    numbers = {
+        str(item["subtask"]) for item in failure_items(task) if "subtask" in item
+    }
+    row = dict(
+        task,
+        subtasks={
+            n: entry
+            for n, entry in (task.get("subtasks") or {}).items()
+            if str(n) in numbers
+        },
+    )
+    row.pop("_issues", None)
+    return row
+
+
+def compact_line(task, width, color):
+    entries = package_rows(task)
+    # Show a failing or running package first, regardless of build order.
+    affected = {item.get("subtask") for item in task.get("_issues", ())}
+    first = next(
+        (e for e in entries if e[0] in affected or activity_arches(task, e[2])),
+        entries[0] if entries else None,
+    )
+    state = task["state"]
+    parts = [str(task["id"]), state, task_clean(task["repo"])]
+    if task.get("test_only") is True:
+        parts.append("TEST")
+    stage = task.get("stage") if task.get("failed_check") else stage_text(task)
+    if stage and stage != task_status.STAGES["task-build"]:
+        parts.append(task_clean(stage))
+    if first:
+        n, name, subtask = first
+        parts.append(f"#{n} {name}")
+        if len(entries) > 1:
+            parts.append(f"+{len(entries) - 1}")
+        if arches := activity_arches(task, subtask):
+            parts.append(",".join(arches))
+    elif stage == task_status.STAGES["task-build"]:
+        parts.append(stage)
+    text = "  ".join(parts)
+    if len(text) > width:
+        text = " ".join(parts)
+    if len(text) > width:
+        text = text[: width - 3] + "..." if width > 3 else text[:width]
+    return paint(text, STATE_COLORS.get(state, "0"), color)
+
+
 def render_rows(rows, package_lists, args, color, width):
     lines = []
     tree = ("├─", "└─", "│")
@@ -665,6 +813,11 @@ def render_rows(rows, package_lists, args, color, width):
     task_rows = []
     for task, entries in zip(rows, package_lists):
         architectures = task_architectures(task, entries) if args.arch else []
+        if not (args.arch or args.source):
+            entries = [
+                (number, name + activity(task, subtask), subtask)
+                for number, name, subtask in entries
+            ]
         task_rows.append(
             [
                 (
@@ -673,7 +826,8 @@ def render_rows(rows, package_lists, args, color, width):
                     subtask,
                     subtask_parts(subtask, architectures, args.approvals),
                 )
-                for number, name, subtask in entries or [("", "(no packages)", None)]
+                for number, name, subtask in entries
+                or ([] if args.failed else [("", "(no packages)", None)])
             ]
         )
     all_rows = [entry for entries in task_rows for entry in entries]
@@ -698,11 +852,9 @@ def render_rows(rows, package_lists, args, color, width):
         if task.get("test_only") is True:
             header.append(("  TEST", "90"))
         failed = task["state"] == "FAILED" and bool(task.get("failed_check"))
-        stage = (
-            (task.get("failed_check") if failed else task.get("stage"))
-            if task["state"] in task_status.STATES
-            else None
-        )
+        stage = stage_text(task)
+        if not stage and task["state"] in task_status.STATES and "stage" in task:
+            stage = "Stage unavailable"
         if stage:
             header.extend(
                 [
@@ -774,7 +926,7 @@ def render_rows(rows, package_lists, args, color, width):
     return lines
 
 
-def render(rows, args, total, width=None):
+def render(rows, args, total, width=None, updated=None, finished=False):
     width = max(1, width if width is not None else shutil.get_terminal_size().columns)
     color = color_enabled(args.color, sys.stdout)
     branch = "all branches" if args.branch == "ALL" else args.branch
@@ -784,8 +936,8 @@ def render(rows, args, total, width=None):
     )
     if args.task_action == "show":
         listing = f"Task {args.task_id}: {owner} / {branch}"
-    lines = [wrapped_parts([(listing, None)], width)]
-    if args.watch:
+    lines = [] if args.compact else [wrapped_parts([(listing, None)], width)]
+    if args.watch and not finished:
         controls = (
             "q or Ctrl+C to stop"
             if getattr(args, "watch_fd", None) is not None
@@ -795,13 +947,20 @@ def render(rows, args, total, width=None):
             wrapped_parts(
                 [
                     (
-                        f"Updated: {datetime.now():%Y-%m-%d %H:%M:%S}  |  Every {args.watch}s  |  {controls}",
+                        f"Updated: {updated or datetime.now():%Y-%m-%d %H:%M:%S}  |  Every {args.watch}s  |  {controls}",
                         None,
                     )
                 ],
                 width,
             )
         )
+    if args.compact:
+        lines.extend(compact_line(t, width, color) for t in rows)
+        if not rows:
+            lines.append(
+                wrapped_parts([("No tasks match the selected filters.", None)], width)
+            )
+        return "\n".join(lines)
     lines.append("")
     if not rows:
         lines.append(
@@ -830,38 +989,72 @@ def render(rows, args, total, width=None):
 
 
 def display_tasks(args):
+    screen = (
+        WatchScreen() if args.watch and terminal_controls_enabled(sys.stdout) else None
+    )
     while True:
+        started = time.monotonic()
         try:
             rows, total, warnings = snapshot(args)
+            if args.until_finished and getattr(args, "watch_ids", set()).difference(
+                row["id"] for row in rows
+            ):
+                raise CheckError("a watched task is missing from Taskoteka")
         except (CheckError, OSError) as exc:
-            print(
-                "error: could not retrieve or process tasks: " + clean(exc),
-                file=sys.stderr,
-                flush=True,
-            )
+            message = "error: could not retrieve or process tasks: " + task_clean(exc)
             if not args.watch:
+                print(message, file=sys.stderr, flush=True)
                 return 1
-            print(
-                f"Retrying in {args.watch}s; the previous successful snapshot is unchanged.",
-                file=sys.stderr,
-                flush=True,
-            )
+            if screen:
+                screen.update(None, f"Retry in {args.watch}s | {message}")
+            if not screen or not sys.stderr.isatty():
+                print(message, file=sys.stderr, flush=True)
+                print(
+                    f"Retrying in {args.watch}s. The previous successful snapshot is unchanged.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            delay = args.watch
         else:
-            if args.json and args.source:
-                rows = [with_sources(task) for task in rows]
-            if args.watch and terminal_controls_enabled(sys.stdout):
-                print("\033[2J\033[H", end="")
-            print(
-                json.dumps(rows, ensure_ascii=True, indent=2)
-                if args.json
-                else render(rows, args, total),
-                flush=True,
-            )
-            for warning in warnings:
-                print(warning, file=sys.stderr, flush=True)
+            finished = args.until_finished and all(t["state"] in FINISHED for t in rows)
+            unsuccessful = any(t["state"] not in ("TESTED", "DONE") for t in rows)
+            if args.failed:
+                rows = [
+                    failed_view(t)
+                    for t in rows
+                    if args.task_action == "show" or t["state"] == "FAILED"
+                ]
+            if screen:
+                notice = task_clean(warnings[0]) if warnings else ""
+                if len(warnings) > 1:
+                    notice = f"{len(warnings)} warnings | {notice}"
+                screen.update(
+                    partial(
+                        render,
+                        rows,
+                        args,
+                        total,
+                        updated=datetime.now(),
+                        finished=finished,
+                    ),
+                    notice,
+                )
+            elif args.json:
+                if args.source:
+                    rows = [with_sources(task) for task in rows]
+                options = {"separators": (",", ":")} if args.compact else {"indent": 2}
+                print(json.dumps(rows, ensure_ascii=True, **options), flush=True)
+            else:
+                print(render(rows, args, total, finished=finished), flush=True)
+            if not screen or not sys.stderr.isatty():
+                for warning in warnings:
+                    print(warning, file=sys.stderr, flush=True)
             if not args.watch:
                 return 1 if warnings else 0
-        wait(args.watch, args.watch_fd)
+            if finished:
+                return int(unsuccessful or bool(warnings))
+            delay = max(0, args.watch - (time.monotonic() - started))
+        wait(delay, args.watch_fd, screen.refresh if screen else None)
 
 
 def main(args):

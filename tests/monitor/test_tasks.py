@@ -777,7 +777,8 @@ class TasksTest(unittest.TestCase):
                 patch.object(out, "isatty", return_value=True),
             ):
                 self.assertEqual(tasks.main(args), 0)
-                self.assertEqual(out.getvalue().count("\033[2J\033[H"), redraws)
+                self.assertEqual(out.getvalue().count("\033[H"), redraws)
+                self.assertEqual(out.getvalue().count("\033[2J"), int(bool(redraws)))
                 self.assertNotIn("\033[0m", out.getvalue())
 
     def test_malformed_response(self):

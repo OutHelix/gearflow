@@ -16,6 +16,39 @@ def maintainer_login(value):
     return value
 
 
+def list_filters(parser, machine=False):
+    parser.add_argument(
+        "-m",
+        "--maintainer",
+        required=machine,
+        type=maintainer_login,
+        help="task owner, not subtask author or package ACL member; required for lists",
+    )
+    parser.add_argument(
+        "-b",
+        "-r",
+        "--branch",
+        "--repo",
+        default="ALL",
+        help="branch, comma-separated branches or ALL (default: ALL)",
+    )
+    parser.add_argument(
+        "-s",
+        "--state",
+        action="append",
+        default=[],
+        help="comma-separated states; repeatable; explicitly select DONE here",
+    )
+    parser.add_argument(
+        "-p",
+        "--package",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="case-insensitive substring or quoted '*'/'?' glob; repeatable (OR)",
+    )
+
+
 def output_arguments(parser, json_help, *, defaults=True):
     group = parser.add_argument_group("Output options")
     group.add_argument(

@@ -1,9 +1,11 @@
+import fcntl
 import io
 import json
 import os
 import pty
 import select
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,7 +25,7 @@ from tests.monitor.support import FIXTURES, arguments, fixture, live
 
 
 @contextmanager
-def terminal_process(url=None):
+def terminal_process(url=None, screen=False):
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory) / "watch_cli.py"
         script.write_text(
@@ -49,6 +51,12 @@ def terminal_process(url=None):
         )
         master, slave = pty.openpty()
         original = termios.tcgetattr(slave)
+        env = os.environ.copy()
+        if screen:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 7, 64, 0, 0))
+            env.pop("LINES", None)
+            env.pop("COLUMNS", None)
+            env["TERM"] = "xterm"
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -59,12 +67,13 @@ def terminal_process(url=None):
                 "scala",
                 "--all",
                 "-w",
-                "3",
+                "5" if screen else "3",
                 "--no-color",
             ],
             stdin=slave,
-            stdout=subprocess.PIPE,
+            stdout=slave if screen else subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=env,
             start_new_session=True,
         )
         try:
@@ -77,22 +86,24 @@ def terminal_process(url=None):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
-            process.stdout.close()
+            if process.stdout:
+                process.stdout.close()
             process.stderr.close()
             os.close(master)
             os.close(slave)
 
 
-def wait_output(process, marker):
+def wait_output(process, marker, descriptor=None):
+    source = descriptor if descriptor is not None else process.stdout.fileno()
     data = b""
     deadline = time.monotonic() + 10
     while marker not in data:
         remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+        if remaining <= 0 or not select.select([source], [], [], remaining)[0]:
             raise AssertionError(
                 "watch did not produce the expected output: " + repr(data)
             )
-        chunk = os.read(process.stdout.fileno(), 65536)
+        chunk = os.read(source, 65536)
         if not chunk:
             raise AssertionError("watch exited early: " + repr(process.stderr.read()))
         data += chunk
@@ -141,6 +152,28 @@ def blocked_api(phase):
 
 
 class WatchTest(unittest.TestCase):
+    def test_interactive_five_second_watch_resizes_and_scrolls_in_place(self):
+        with terminal_process(screen=True) as (process, master, slave, original):
+            first = wait_output(process, b"\033[J", master)
+            self.assertIn(b"Every 5s", first)
+            self.assertIn(b"j/k scroll", first)
+            self.assertLessEqual(first.count(b"\n"), 6)
+            os.write(master, b"G")
+            bottom = wait_output(process, b"\033[J", master)
+            self.assertIn(b"Summary:", bottom)
+            self.assertNotIn(b"\033[2J", bottom)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 100, 0, 0))
+            resized = wait_output(process, b"\033[J", master)
+            self.assertIn(b"Listing", resized)
+            self.assertNotIn(b"j/k scroll", resized)
+            second = wait_output(process, b"\033[J", master)
+            self.assertIn(b"Every 5s", second)
+            self.assertNotIn(b"\033[2J", second)
+            os.write(master, b"q")
+            _, error = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, error)
+            self.assertEqual(termios.tcgetattr(slave), original)
+
     def test_watch_defaults_and_intervals_start_at_three_seconds(self):
         for flags, expected in (
             ([], 0),

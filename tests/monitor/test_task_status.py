@@ -55,9 +55,10 @@ class TaskStatusTest(unittest.TestCase):
 
     def test_stage_labels_and_unknown_stages(self):
         expected = fixture("task-stage-labels")
-        self.assertEqual(task_status.STAGES, expected)
+        self.assertEqual(
+            task_status.STAGES, {**expected, "task-check-acl": "ACL check"}
+        )
         for raw, label in (
-            ("task-check-acl", "task-check-acl"),
             ("task-check-build-version", "task-check-build-version"),
             ("task-repo-check-provides", "task-repo-check-provides"),
             ("task-arepo-save", "task-arepo-save"),

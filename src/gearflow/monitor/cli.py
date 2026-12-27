@@ -15,7 +15,14 @@ def _task_id(value):
 
 
 def parser(prog="repokeep", check_command="update"):
-    root = argparse.ArgumentParser(prog=prog, description="ALT Linux maintainer tools.")
+    if prog == "gearflow":
+        from ..cli import HumanParser
+
+        root = HumanParser(prog=prog, description="ALT Linux maintainer tools.")
+    else:
+        root = argparse.ArgumentParser(
+            prog=prog, description="ALT Linux maintainer tools."
+        )
     if hasattr(root, "color"):
         root.color = False
     root.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -32,6 +39,9 @@ def parser(prog="repokeep", check_command="update"):
     show_parser = actions.add_parser("show", help="show one task with all details")
     tasks.configure_show_parser(show_parser)
     if prog == "gearflow":
+        from ..short import task_commands
+
+        task_commands(actions)
         rebuild = actions.add_parser(
             "rebuild", help="plan and add reverse dependency rebuilds to a Girar task"
         )
@@ -63,6 +73,11 @@ def run(argv=None, *, prog="repokeep", check_command="update"):
     if args.command == check_command:
         updates.validate_args(args, selected)
         return updates.main(args, selected)
+    if args.task_action in ("plan", "submit", "status"):
+        from ..short import run as run_short
+
+        args.action = args.task_action
+        return run_short(args=args)
     if args.task_action == "rebuild":
         from ..cli import launch_update
 
