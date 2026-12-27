@@ -11,7 +11,7 @@ CLI для сопровождающих пакеты ALT Linux. Проверяе
 ```text
 $ gearflow build
 Source: HEAD
-demo 1.0-alt1 · hsh
+demo 1.0-alt1 · hsh (no saved environment)
 error: plugin_resolution rc=1
   [ERROR] Plugin org.codehaus.mojo:build-helper-maven-plugin:3.6.0 or one of its dependencies could not be resolved
 Log: …/demo/b1.log
@@ -35,6 +35,8 @@ Next: gearflow publish --gitery-only --run b2
 Для старого тихого пути нужны два запуска с `--log FILE` и чтение файла вручную. Теперь причина видна сразу. Получается две команды вместо трёх, без обязательных вопросов в обоих случаях. Повторный просмотр через `diagnose` в примере необязателен. `gearflow runs` перечисляет попытки, `gearflow log` показывает хвост последней, `gearflow explain b1` — путь и детали. После прерывания можно повторить `gearflow build`.
 
 Во втором терминале запустите **`gearflow log -f`** из каталога пакета. Команда покажет хвост журнала и новые строки до конца сборки. Ctrl+C остановит только просмотр. Для конкретной попытки используйте `gearflow log -f b2`.
+
+Если исправление ещё не попало в индекс, `gearflow status` предупредит о повторе прошлого снимка. В скриптах `gearflow ml build --guard-unstaged` остановится до запуска сборщика при таком совпадении. Для диагностики используйте `gearflow ml runs`, `gearflow ml diagnose last` и `gearflow ml explain last`. Последняя команда показывает строки вокруг ошибки и путь к полному логу.
 
 Для обновления с локального тега сначала выполните `gearflow update --tag v2.0 --plan`, затем `gearflow update --tag v2.0`. Обновление остановится до сборки. После конфликта исправьте перечисленные файлы, добавьте решения в индекс, выполните `git commit --no-edit` и повторите ту же команду с тегом. `gearflow resume` продолжает сохранённый интерактивный процесс, а `gearflow update --continue` умеет начать с вручную подготовленного дерева без checkpoint. Для повторной локальной сборки достаточно `gearflow build`.
 
