@@ -84,6 +84,7 @@ def same_failure(current, previous):
             result.get("code"),
             result.get("phase"),
             result.get("module"),
+            result.get("symbol"),
             evidence,
             sorted(result.get("files", [])),
         )
@@ -115,6 +116,91 @@ def brief(line):
 
 def analyze(path, rc=None, limit=8, offset=0):
     return analyze_lines(tail(path), rc, limit, offset)
+
+
+def useful_context(lines):
+    """Prefer actionable output over RPM wrappers and resource statistics."""
+    filtered = [
+        s
+        for s in lines
+        if s
+        and not re.search(
+            r"Bad exit status|pagefaults|^\d+\.\d+user |^RPM build errors:|"
+            r"^hsh-rebuild: rebuild of |^\[ERROR\]\s*(?:$|->|Re-run|To see|For more|\[Help)|"
+            r"^(\[ERROR\] )?BUILD FAILURE|^Executing\(",
+            s,
+        )
+    ]
+    for line in reversed(filtered):
+        if re.search(
+            r"^\[ERROR\] |^FAIL[: ]|^FAILED |assertion.*failed|^fatal:|^E: ", line, re.I
+        ):
+            return [line]
+    return filtered[-2:] or lines[-1:]
+
+
+def focus(lines, result, limit):
+    """Locate evidence in the original bounded tail, even for shortened paths."""
+    for excerpt in result.get("evidence", []):
+        for i, line in enumerate(lines):
+            if excerpt == brief(line) or excerpt in line:
+                return max(0, min(i - min(2, (limit - 1) // 2), len(lines) - limit))
+    return max(0, len(lines) - limit)
+
+
+def maven_error(context, failure):
+    project = None
+    compiler = None
+    locations = []
+    for i, line in enumerate(context):
+        if not line.startswith("[ERROR]"):
+            continue
+        if "Could not resolve dependencies for project " in line:
+            project = line
+        elif project and (
+            dep := re.match(
+                r"\[ERROR\]\s+dependency:\s+((?:[^:\s]+:){3,4}[^:\s]+)\s+\(([\w.-]+)\)",
+                line,
+            )
+        ):
+            return failure(
+                "maven_dependency",
+                "build",
+                project,
+                line,
+                dependency=dep[1],
+                scope=dep[2],
+            )
+        elif "Compilation failure" in line and " on project " in line:
+            compiler = line
+        elif match := re.match(
+            r"\[ERROR\]\s+(?:/usr/src/RPM/BUILD/[^/]+/)?(.+?\.java):\[(\d{1,9}),(\d{1,9})\]\s+(.+)",
+            line,
+        ):
+            locations.append((i, match))
+    if not locations:
+        return None
+    _, first = locations[0]
+    path, row, column, message = first.groups()
+    symbol = None
+    for i, match in locations:
+        if match.groups() == first.groups() and i + 1 < len(context):
+            detail = re.match(r"^(?:\[ERROR\]\s*)?symbol:\s*(.+)", context[i + 1])
+            if detail:
+                symbol = detail[1]
+                break
+    module = re.search(r" on project ([\w.+-]+):", compiler or "")
+    return failure(
+        "java_compile",
+        "build",
+        f"{path}:[{row},{column}] {message}",
+        "symbol: " + symbol if symbol else "",
+        path=path,
+        line=int(row),
+        column=int(column),
+        symbol=symbol,
+        module=module[1] if module else None,
+    )
 
 
 def analyze_lines(lines, rc=None, limit=8, offset=0):
@@ -222,6 +308,9 @@ def analyze_lines(lines, rc=None, limit=8, offset=0):
     )
     if baseline and previous:
         return failure("baseline_missing", "build", baseline, previous)
+    if rc != 0 or check != "passed":
+        if error := maven_error(context, failure):
+            return error
     plugin = find(
         r"\bplugin\s+\S+.*(?:could not be resolved|cannot be resolved|was not found|could not find)|(?:could not find|unresolved|could not resolve).*?[\w.-]+-plugin[:\s]"
     )
@@ -259,7 +348,23 @@ def analyze_lines(lines, rc=None, limit=8, offset=0):
             i = context.index(line)
             details = context[i + 1 : i + 3] if code == "build_requires" else []
             if code == "check_failed":
-                details = [find(r"^FAIL[: ]|^FAILED |assertion.*failed")]
+                before = context[:i]
+                start = next(
+                    (
+                        j + 1
+                        for j in reversed(range(i))
+                        if re.match(r"Executing[:(]\s*%check", before[j])
+                    ),
+                    0,
+                )
+                output = before[start:]
+                details = (
+                    [output[-1]]
+                    if output and output[-1].startswith("+ ")
+                    else useful_context(output)
+                )
+                if "bad exit status" in line.lower():
+                    line = "Bad exit status (%check)"
             return failure(code, where, *details, line)
     binaries = {
         match[1]
@@ -291,7 +396,11 @@ def analyze_lines(lines, rc=None, limit=8, offset=0):
         )
     ):
         return dict(status="ok", rc=rc, rpms=len(binaries) or None)
-    return failure("unknown", phase(lines), *(context[-2:]), status="unknown")
+    if rc:
+        return failure(
+            "build_failed", phase(lines), *useful_context(context), cause_unknown=True
+        )
+    return failure("unknown", phase(lines), *useful_context(context), status="unknown")
 
 
 def diagnose(args, ui=None):

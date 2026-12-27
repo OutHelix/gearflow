@@ -33,7 +33,7 @@ def clean(text):
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", "", text)
     text = re.sub(r"(?i)(://)[^/\s@]+@", r"\1***@", text)
     return re.sub(
-        r"(?i)\b(password|passphrase|secret|token|authorization|bearer|api[-_]?key)(\s*[:=]\s*|\s+).*",
+        r"(?i)(?<![a-z0-9])(password|passwd|passphrase|secret|token|authorization|bearer|api[-_]?key)(\s*[:=]\s*|\s+).*",
         r"\1=***",
         text,
     )
@@ -130,9 +130,13 @@ def external(path):
     path = path.expanduser().resolve()
     project = Path(__file__).resolve().parents[2]
     for parent in (path, *path.parents):
-        if (parent / ".git").exists() or (
-            parent == project and (parent / "pyproject.toml").exists()
-        ):
+        marker = parent / ".git"
+        # Empty placeholders are not repositories. Keep gitfiles (linked
+        # worktrees), symlinks and incomplete nonempty repositories protected.
+        protected = marker.is_symlink() or (
+            marker.exists() and (not marker.is_dir() or any(marker.iterdir()))
+        )
+        if protected or (parent == project and (parent / "pyproject.toml").exists()):
             raise Problem("unsafe_path", evidence=str(path))
     return path
 
