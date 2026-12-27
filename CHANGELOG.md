@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1 — 2026-12-27
+
+- Report unresolved Maven dependencies, Java compiler locations and failing
+  %check commands. Distinguish a failed builder from an unknown outcome.
+- Explain full hasher builds and allow compatible retries after Maven errors.
+  Track continued BuildRequires lines when checking the environment.
+- Compare the last build with the index and tracked files separately.
+  Use `ml build --guard-unstaged` to avoid repeating an outdated index.
+- Add `ml runs` and `ml diagnose RUN`, and show relevant log context first
+  in `explain`.
+- List spec sections, select fields and subpackages, and keep short
+  replacements together in paged diffs.
+- Allow empty .git placeholders above external paths while protecting
+  repositories and linked worktrees.
+
 ## 0.1.0 — 2026-12-27
 
 - Inspect package status and build the staged snapshot with automatic log
