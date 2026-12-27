@@ -130,6 +130,11 @@ def check(binary):
             assert section["lines"] == [[4, "%build"], [5, "true"]]
             build = json.loads(run("ml", "build").stdout)
             assert build["rpms"] == 1
+            assert json.loads(run("ml", "diagnose", "last").stdout)["rc"] == 0
+            history = json.loads(run("ml", "runs", "--package", "demo").stdout)
+            assert history["runs"][0]["run"] == build["run"]
+            fields = json.loads(run("ml", "spec", "--field", "Name").stdout)
+            assert fields["lines"] == [[1, "Name: demo"]]
             assert (
                 json.loads(run("ml", "explain", "last").stdout)["run"] == build["run"]
             )

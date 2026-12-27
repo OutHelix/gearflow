@@ -267,7 +267,7 @@ def release_tag(root, tag, commit):
 
 @contextmanager
 def signing_environment():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=external(Path(tempfile.gettempdir()))) as tmp:
         wrapper = Path(tmp) / "gpg"
         wrapper.write_text(
             '#!/bin/sh\nexec gpg --batch --pinentry-mode error --no-auto-key-retrieve "$@"\n'
@@ -443,7 +443,9 @@ fi
                 raise Problem("tag_mismatch")
             verify()
             # A concurrent git add must never become part of this commit.
-            with tempfile.TemporaryDirectory() as tmp:
+            with tempfile.TemporaryDirectory(
+                dir=external(Path(tempfile.gettempdir()))
+            ) as tmp:
                 env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
                 git(root, "read-tree", expected["tree"], env=env)
                 verify()

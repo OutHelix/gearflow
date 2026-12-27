@@ -13,18 +13,19 @@ import time
 from pathlib import Path
 
 from . import __version__, attempts
-from .diagnostics import brief, diagnose, follow, phase, tail
+from .diagnostics import analyze, brief, diagnose, focus, follow, phase, tail
 from .operations import EXITS, Problem, clean, git, page, repository
 from .snapshot import changes, private_index
 
 CODES = {
     "task list": "arguments task_api_unavailable",
     "task errors": "arguments task_api_unavailable diagnostics_unavailable task_active",
-    "spec": "section_not_found missing_file ambiguous_spec unsafe_snapshot not_repository",
+    "spec": "section_not_found field_not_found missing_file ambiguous_spec unsafe_snapshot not_repository",
+    "runs": "invalid_record not_repository invalid_package",
     "diff": "run_not_found wrong_repository snapshot_unavailable invalid_path not_repository",
     "explain": "run_not_found invalid_record log_not_found",
-    "build": "merge_conflict merge_pending profile_mismatch checkpoint_pending checkpoint_changed invalid_checkpoint unstaged_changes incompatible_chroot unknown_workdir missing_tool busy unsafe_path unsafe_snapshot missing_stored_tags unsupported_spec missing_file ambiguous_spec stale_snapshot missing_head not_repository git_failed",
-    "diagnose": "unpackaged plugin_resolution baseline_missing javadoc build_requires file_not_found file_conflict environment check_failed sisyphus_check build_failed interrupted unknown",
+    "build": "merge_conflict merge_pending profile_mismatch checkpoint_pending checkpoint_changed invalid_checkpoint unstaged_changes unchanged_index incompatible_chroot unknown_workdir missing_tool busy unsafe_path unsafe_snapshot missing_stored_tags unsupported_spec missing_file ambiguous_spec stale_snapshot missing_head not_repository git_failed",
+    "diagnose": "run_not_found invalid_record log_not_found unpackaged plugin_resolution maven_dependency java_compile baseline_missing javadoc build_requires file_not_found file_conflict environment check_failed sisyphus_check build_failed interrupted unknown",
 }
 
 
@@ -112,7 +113,11 @@ def register(commands, machine=False):
             p = add(op, description)
             p.add_argument("directory", nargs="?", default=".", metavar="DIR")
             paging(p)
-        parsers["spec"].add_argument("--section", required=True)
+        view = parsers["spec"].add_mutually_exclusive_group(required=True)
+        view.add_argument("--section")
+        view.add_argument("--list-sections", action="store_true")
+        view.add_argument("--field")
+        parsers["spec"].add_argument("--subpackage")
         parsers["spec"].add_argument("--worktree", action="store_true")
         parsers["diff"].add_argument("--run", default="last")
         parsers["diff"].add_argument("--path")
@@ -154,6 +159,11 @@ def register(commands, machine=False):
     group.add_argument("--staged", action="store_true", help="build only the index")
     if machine:
         p.add_argument("--log-path", action="store_true")
+        p.add_argument(
+            "--guard-unstaged",
+            action="store_true",
+            help="stop before repeating the same index with tracked edits",
+        )
     else:
         group.add_argument(
             "--tracked",
@@ -176,9 +186,12 @@ def register(commands, machine=False):
         p.add_argument("--replace", nargs=2, metavar=("BRANCH_OID", "TAG_OID"))
         p.add_argument("--yes", action="store_true")
     p = add("diagnose", "inspect an existing log without starting a build")
-    p.add_argument("--log", required=machine, metavar="FILE")
+    p.add_argument("--log", metavar="FILE")
+    p.add_argument("run", nargs="?", metavar="RUN|last")
+    runs = add("runs", "list attempts for this package")
+    runs.add_argument("--package", help="source package across repositories")
+    paging(runs)
     if not machine:
-        p.add_argument("run", nargs="?")
         log = add("log", "show a log tail (default: latest)")
         log.add_argument("run", nargs="?")
         log.add_argument(
@@ -187,7 +200,6 @@ def register(commands, machine=False):
             action="store_true",
             help="follow this build until it ends, Ctrl+C detaches",
         )
-        paging(add("runs", "list attempts for this package"))
     paging(p)
     p = add("explain", "show evidence and the full log path")
     p.add_argument("run", metavar="RUN|last")
@@ -245,31 +257,44 @@ def info(parsers, op, topic=None):
     return dict(operation=op, params=params, codes=codes.split())
 
 
+def run_list(args, ui):
+    command = "gearflow runs" if ui else "gearflow ml runs"
+    if args.package is None:
+        items = attempts.package_history(repository("."))
+    else:
+        from .girar import package_name
+
+        try:
+            name = package_name(args.package)
+        except ValueError:
+            raise Problem("invalid_package", "needs_input", next="--package") from None
+        items = attempts.history(dict(package=name))
+        command += " --package " + name
+    entries = []
+    for item in items:
+        result = item["result"]
+        row = dict(
+            run=item["run"],
+            builder=item["builder"],
+            duration=item.get("duration"),
+            status=result["status"],
+            code=result.get("code"),
+        )
+        if ui:
+            row.update(evr=item["snapshot"]["evr"], rc=result.get("rc"))
+        entries.append(row)
+    return page(entries, args.limit, args.offset, "runs", command)
+
+
 def details(args, ui):
+    if args.command == "runs":
+        return run_list(args, ui)
     run = getattr(args, "run", None)
+    if run == "":
+        raise Problem("arguments", "needs_input", next="RUN|last")
     if not run or run == "last":
         root = repository(".")
         items = attempts.package_history(root)
-        if args.command == "runs":
-            return page(
-                [
-                    dict(
-                        run=i["run"],
-                        builder=i["builder"],
-                        evr=i["snapshot"]["evr"],
-                        **{
-                            k: v
-                            for k, v in i["result"].items()
-                            if k in ("status", "code", "rc")
-                        },
-                    )
-                    for i in items
-                ],
-                args.limit,
-                args.offset,
-                "runs",
-                "gearflow runs",
-            )
         item = next(items, None)
         if not item:
             raise Problem("run_not_found")
@@ -282,27 +307,50 @@ def details(args, ui):
                 print(line, flush=True)
             return dict(log=str(log))
         return dict(log=str(log), lines=tail(log))
-    result = dict(item["result"], run=item["run"], log=str(log))
+    saved = item["result"]
+    result = dict(saved)
+    # Upgrade archived diagnostics without changing the publication record.
+    if (
+        saved.get("rc") is not None
+        and saved.get("status") in ("error", "unknown")
+        and log.is_file()
+    ):
+        updated = analyze(log, saved["rc"], limit=120)
+        if updated["status"] in ("error", "blocked"):
+            result = updated
+            if saved.get("code") == updated.get("code") and "same_as" in saved:
+                result["same_as"] = saved["same_as"]
+    result.update(
+        run=item["run"],
+        package=item["snapshot"]["package"],
+        builder=item["builder"],
+        builder_reason=item.get("builder_reason"),
+    )
+    if args.command == "explain" or ui:
+        result["log"] = str(log)
     if args.command == "explain" or result.get("files"):
         source = getattr(args, "source", None) or (
             "files" if result.get("files") else "lines"
         )
         files = result.pop("files", [])
+        offset = args.offset
         if source == "files":
             values = files
         elif source == "skipped":
             values = item["skipped"]
         else:
-            values = [brief(line) for line in tail(log)]
+            lines = tail(log)
+            if not args.source and not offset:
+                offset = focus(lines, result, args.limit)
+            result["offset"] = offset
+            values = [brief(line) for line in lines]
         command = (
             ("gearflow explain " if ui else "gearflow ml explain ")
             + item["run"]
             + " --source "
             + source
         )
-        result.update(
-            page(values, args.limit, args.offset, source, command), source=source
-        )
+        result.update(page(values, args.limit, offset, source, command), source=source)
     return result
 
 
@@ -394,8 +442,10 @@ class Terminal:
         )
         return tracked
 
-    def start(self, data, builder, path, tee):
+    def start(self, data, builder, path, tee, why):
         label = f"{data['package']} {data['evr']} · {builder}"
+        if why:
+            label += " (" + why.replace("_", " ") + ")"
         print(label, flush=True)
         if not self.interactive or tee:
             return None
@@ -463,7 +513,13 @@ class Terminal:
                 print("Review and stage the updated spec for", result["expected_tag"])
             if result.get("publish_blocker"):
                 print("Publication blocked:", result["publish_blocker"])
-        if result.get("code"):
+            if result.get("warning") == "unchanged_index":
+                print(
+                    "Index matches the last build. Review unstaged edits with git diff."
+                )
+        if result.get("code") == "unknown" and result["status"] == "unknown":
+            print("Insufficient evidence to confirm the build result.")
+        elif result.get("code"):
             print(
                 result["status"] + ":",
                 result["code"],
@@ -471,7 +527,6 @@ class Terminal:
                 "rc=" + str(result["rc"]) if "rc" in result else "",
             )
             hints = {
-                "unknown": "Insufficient evidence to confirm the build result.",
                 "unpackaged": "Installed files are missing from the package. Publication is blocked.",
                 "stale_build": "The current tree differs from the verified build. Review git status.",
                 "profile_mismatch": "Check the ALT target and hasher profile before building.",
@@ -481,6 +536,8 @@ class Terminal:
             }
             if result["code"] in hints:
                 print(hints[result["code"]])
+            if result.get("cause_unknown"):
+                print("The builder failed. The log does not identify the cause.")
             if result.get("same_as"):
                 print("Same error as", result["same_as"])
         elif result.get("run"):
@@ -497,6 +554,7 @@ class Terminal:
                 entry["evr"],
                 entry["builder"],
                 entry.get("code", entry["status"]),
+                str(entry["duration"]) + "s" if "duration" in entry else "",
             )
         if "log" in result:
             print("Log:", result["log"])

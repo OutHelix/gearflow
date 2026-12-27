@@ -3,6 +3,7 @@
 import re
 import shlex
 import shutil
+import time
 from pathlib import Path
 
 from .build import HSH_OPTIONS, BuildInterrupted, open_build_log, run_build_command
@@ -12,6 +13,7 @@ from .operations import (
     Problem,
     digest,
     environment,
+    execute,
     external,
     git,
     lock,
@@ -23,7 +25,7 @@ from .operations import (
     state_dir,
     workdir_lock,
 )
-from .snapshot import indexed_spec, inspect, source_name
+from .snapshot import indexed_spec, inspect, private_index, source_name
 
 
 def allocate(package):
@@ -58,6 +60,8 @@ def validate(item):
         and result["status"] in EXITS
         and not {"v", "op", "run", "log"}.intersection(result)
         and isinstance(item.get("snapshot"), dict)
+        and item.get("builder") in ("hsh", "hsh-rebuild")
+        and ("rc" not in result or type(result["rc"]) is int)
         and isinstance(item.get("run"), str)
         and re.fullmatch(r"b[1-9][0-9]*", item["run"])
         and isinstance(item.get("log"), str)
@@ -109,7 +113,7 @@ def history(data):
             or item["log"] != str(path.with_suffix(".log"))
         ):
             raise Problem("invalid_record")
-        if item["snapshot"].get("root") == data["root"]:
+        if "root" not in data or item["snapshot"].get("root") == data["root"]:
             yield item
 
 
@@ -206,11 +210,39 @@ def status(args, ui=None):
             )
         )
     if "package" in data and (item := last_attempt(data)):
+        snapshot = item["snapshot"]
+        matches = (
+            bool(data.get("index_id")) and snapshot.get("index_id") == data["index_id"]
+        )
+        worktree_matches = matches
+        if changes["tracked"]:
+            worktree_matches = False
+            tree = snapshot.get("tree", "")
+            if not matches and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", tree):
+                with private_index(root) as env:
+                    diff = execute(
+                        root,
+                        "git",
+                        "diff",
+                        "--quiet",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        tree,
+                        "--",
+                        env={**env, "GIT_ALLOW_PROTOCOL": ""},
+                    )
+                    worktree_matches = (
+                        diff.returncode == 0 if diff.returncode in (0, 1) else None
+                    )
+            if matches:
+                result["warning"] = "unchanged_index"
         result["last"] = dict(
             run=item["run"],
             status=item["result"]["status"],
             code=item["result"].get("code"),
             stale=stale(item, data) or bool(reason == "unstaged_changes"),
+            index_matches=matches,
+            worktree_matches=worktree_matches,
         )
         if result["last"]["status"] == "ok" and changes["tracked"]:
             result["publish_blocker"] = "unstaged_changes"
@@ -264,6 +296,30 @@ def stamp(work):
     return stamps
 
 
+def full_build_reason(saved, key, before):
+    """Return None only when the shared workdir can be reused."""
+    old = saved.get("key")
+    if key["profile"] == "unknown":
+        return "unknown_profile"
+    if not isinstance(old, dict):
+        return "no_saved_environment"
+    if old.get("package") != key["package"]:
+        return "package_changed"
+    if old.get("requires") != key["requires"]:
+        return "build_requires_changed"
+    if old != key:
+        return "configuration_changed"
+    if saved.get("invalid"):
+        return saved["invalid"]
+    if not before:
+        return "missing_chroot"
+    if saved.get("stamp") != before:
+        return "workdir_changed"
+    if not shutil.which("hsh-rebuild"):
+        return "missing_rebuild_tool"
+    return None
+
+
 def build(args, ui=None):
     import fcntl
 
@@ -294,6 +350,15 @@ def build(args, ui=None):
         )
     if git(root, "rev-parse", "HEAD") != data["head"]:
         raise Problem("stale_snapshot")
+    if getattr(args, "guard_unstaged", False) and change["tracked"]:
+        latest = last_attempt(data)
+        if latest and latest["snapshot"].get("index_id") == data["index_id"]:
+            raise Problem(
+                "unchanged_index",
+                previous=latest["run"],
+                next=shlex.join(["git", "-C", str(root), "diff"]),
+                **page(change["tracked"]),
+            )
     work = external(Path(data["workdir"]))
     if work == root or work in root.parents:
         raise Problem("unsafe_path", evidence=str(work))
@@ -312,15 +377,13 @@ def build(args, ui=None):
                 "workdir",
             )
         }
-        reuse = (
-            before
-            and data["profile"] != "unknown"
-            and read(marker) == dict(key=key, stamp=before)
-            and shutil.which("hsh-rebuild")
-        )
+        why = full_build_reason(read(marker), key, before)
+        reuse = why is None
         if args.mode == "hsh-rebuild" and not reuse:
-            raise Problem("incompatible_chroot", next="--mode hsh")
+            raise Problem("incompatible_chroot", builder_reason=why, next="--mode hsh")
         builder = "hsh-rebuild" if reuse and args.mode != "hsh" else "hsh"
+        if args.mode == "hsh":
+            why = "requested"
         executables = {}
         for name in ("gear", builder):
             executable = shutil.which(name)
@@ -360,14 +423,16 @@ def build(args, ui=None):
             log=str(path),
             snapshot=data,
             builder=builder,
+            builder_reason=why,
             skipped=skipped,
             result=dict(status="unknown", code="unfinished"),
         )
         with output:
             fcntl.flock(output, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            save(marker, {})
+            save(marker, dict(key=key, invalid="previous_unfinished"))
             save(path.with_suffix(".json"), item)
-            progress = ui.start(data, builder, path, args.tee) if ui else None
+            progress = ui.start(data, builder, path, args.tee, why) if ui else None
+            start = time.monotonic()
             try:
                 rc = run_build_command(
                     cmd,
@@ -389,6 +454,7 @@ def build(args, ui=None):
                     status="error", code="launch_failed", evidence=exc.strerror
                 )
                 output.write((str(exc) + "\n").encode("utf-8", "replace"))
+        item["duration"] = round(time.monotonic() - start, 2)
         if rc is not None:
             result = analyze(path, rc, limit=120)
             if previous and same_failure(result, previous["result"]):
@@ -400,15 +466,29 @@ def build(args, ui=None):
             after
             and (reuse or before != after)
             and result["status"] not in ("interrupted", "unknown")
+            and not result.get("cause_unknown")
             and result.get("phase") not in ("dependencies", "environment")
             and (
                 rc == 0 or result.get("phase") in ("build", "check", "install", "files")
             )
         ):
             save(marker, dict(key=key, stamp=after))
-        answer = dict(run=run, **result)
+        else:
+            invalid = "previous_" + result.get("code", "unknown")
+            if result.get("cause_unknown") or result["status"] == "unknown":
+                invalid = "previous_unknown"
+            elif result["status"] == "interrupted":
+                invalid = "previous_interrupted"
+            elif not after:
+                invalid = "missing_chroot"
+            elif not reuse and before == after:
+                invalid = "unverified_chroot"
+            save(marker, dict(key=key, invalid=invalid))
+        answer = dict(run=run, builder=builder, **result)
+        if why and (previous or why != "no_saved_environment"):
+            answer["builder_reason"] = why
         if result["status"] == "ok" or ui:
-            answer.update(package=data["package"], evr=data["evr"], builder=builder)
+            answer.update(package=data["package"], evr=data["evr"])
         if ui or args.log_path:
             answer["log"] = str(path)
         if ui and tracked:

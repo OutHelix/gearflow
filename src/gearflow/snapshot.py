@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .girar import package_name
-from .operations import Problem, digest, execute, git
+from .operations import Problem, digest, execute, external, git
 
 SHELL = Path(__file__).with_name("shell") / "main.sh"
 
@@ -54,7 +54,7 @@ printf '%s\\0' "$RESUME_STAGE" "$RESUME_HEAD" "$RESUME_BRANCH" "$RESUME_UPSTREAM
 def private_index(root):
     # git diff can refresh cached stat data even with GIT_OPTIONAL_LOCKS=0.
     # Disabling diff.autoRefreshIndex alone would report touch as a content edit.
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=external(Path(tempfile.gettempdir()))) as tmp:
         source = root / git(root, "rev-parse", "--git-path", "index")
         path = Path(tmp) / "index"
         if source.exists():
@@ -180,7 +180,7 @@ def metadata(root, env=None, check_rules=True):
         requires=digest(
             re.findall(
                 r"(?im)^[ \t]*(?:Build(?:PreReq|Requires|Conflicts)|%(?:define|global|if|else|endif|def_with|def_without)).*",
-                content,
+                content.replace("\\\n", " "),
             )
         ),
     )
