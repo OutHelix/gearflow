@@ -8,6 +8,11 @@ There are no third-party runtime dependencies.
 - `src/gearflow/cli.py`: common CLI and dispatch to monitoring or updates.
 - `src/gearflow/build.py`: quiet prepared-tree builds and shared staging rules
   excluding registered build logs and editor backups.
+- `short.py`, `operations.py`: human and JSON v1 dispatch, process boundaries,
+  locking and journal writes. `snapshot.py`, `attempts.py` and `diagnostics.py`
+  implement the index-only build cycle. See [the workflow reference](docs/workflow.md).
+- `release.py`, `shell/selected.sh` and `submission.py`: explicit preparation,
+  snapshot-bound Gitery publication and ordered Girar submission.
 - `src/gearflow/monitor/`: release/OSV checks, task status, rendering and workers,
   imported from repokeep. Its CLI also serves the legacy `repokeep` command.
 - `src/gearflow/girar.py`, `rdb.py`: live SSH task parsing and rebuild plans.
@@ -39,6 +44,26 @@ Split-workflow tests use real Git merges and pushes to local bare repositories.
 gear/hasher/signing executables are controlled stubs: tests verify log streams,
 exit codes, preparation checkpoints, tag checks and interrupted Gitery-only pushes.
 No test publishes to a live Gitery or Girar server.
+
+### Real ALT builds in a disposable container
+
+Run `python3 tools/check_alt.py` manually as an ordinary hasher user in
+an ALT Sisyphus Docker container. This integration check runs six real
+local builds outside unittest. It creates a new scratch directory under
+HOME, prints its path and leaves the logs, chroot and RPMs there until
+the container is discarded. It uses an unsigned local fixture tag.
+
+Prepare Git, Python, Gear, hasher, a builder account configured with
+`hasher-useradd` and a running hasher-privd. Set a test packager in
+~/.hasher/config and provide a working apt_config for Sisyphus.
+If the profile is not apparent from its filename, set
+`GEARFLOW_PROFILE=sisyphus` after checking the actual repository.
+The tested container used a local RPM repository with networking disabled.
+The helper needs to join the builder's cgroup, inspect its namespaces
+and mount the requested filesystems. In Docker Desktop this required
+a writable private cgroup and SYS_ADMIN and SYS_PTRACE capabilities.
+Keep the PID and cgroup namespaces private and use no host volumes or
+Docker socket. Copy src/ and tools/ into the test container.
 
 Optional live checks require explicit selection:
 
