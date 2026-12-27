@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0 — 2026-12-27
+
+- Inspect package status and build the staged snapshot with automatic log
+  paths and hasher mode selection. Follow the latest log with `log -f`.
+- Diagnose failed builds and block publication of unpackaged files.
+- Add `gearflow ml` with versioned JSON responses for CLI agents.
+- Resume update preparation and Gitery publication, and submit multiple
+  packages to one Girar task in the requested order.
+- Show task checks and architectures more accurately. Filter failures with
+  `--failed`, use `--compact` for one line per task and stop watching with
+  `--until-finished`.
+- Add Bash and fish completions.
+
 ## 0.0.9 — 2026-12-21
 
 - Add `build --tee` to show build output while saving it to the log.
