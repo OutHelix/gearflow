@@ -28,7 +28,7 @@ class UnifiedCliTests(unittest.TestCase):
             ["update", "--resume", "https://example.invalid/demo.git"],
             ["update", "--resume", "--continue"],
             ["update", "--prepare-only", "--continue", "."],
-            ["build", "."],
+            ["build", "--log"],
             ["publish", "."],
         ]
         for args in cases:

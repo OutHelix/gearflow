@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -10,6 +11,29 @@ from tests.support import ROOT
 
 
 class CliTests(unittest.TestCase):
+    def test_completion_is_generated_without_tools(self):
+        for shell in ("bash", "fish"):
+            result = self.run_cli("completion", shell, env={"PATH": ""})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--staged", result.stdout)
+            self.assertIn("--test-only", result.stdout)
+            if not shutil.which(shell):
+                continue
+            check = (
+                "COMP_WORDS=(gearflow ml task submit --te)\nCOMP_CWORD=4\n"
+                '_gearflow_complete\nprintf "%s\\n" "${COMPREPLY[@]}"\n'
+                if shell == "bash"
+                else "complete -C 'gearflow ml task submit --te'\n"
+            )
+            reply = subprocess.run(
+                [shell],
+                input=result.stdout + check,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertIn("--test-only", reply.stdout, reply.stderr)
+
     def run_cli(self, *args, env=None):
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(ROOT / "src")

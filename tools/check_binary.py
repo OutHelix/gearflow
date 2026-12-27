@@ -1,6 +1,7 @@
 """Exercise the release executable outside the checkout, without Python on PATH."""
 
 import http.server
+import json
 import os
 import shutil
 import subprocess
@@ -12,8 +13,9 @@ from pathlib import Path
 
 def check(binary):
     with tempfile.TemporaryDirectory(prefix="gearflow binary ") as directory:
-        root = Path(directory)
-        tools = root / "bin"
+        root = Path(directory) / "package"
+        root.mkdir()
+        tools = Path(directory) / "bin"
         tools.mkdir()
         for name in ("bash", "sh", "git", "dirname", "cat"):
             location = shutil.which(name)
@@ -57,6 +59,15 @@ def check(binary):
             return result
 
         assert run("--version").stdout.startswith("gearflow ")
+        assert "build" in json.loads(run("ml", "info").stdout)["operations"]
+        assert "-m" in json.loads(run("ml", "info", "task", "list").stdout)["params"]
+        assert "ID" in json.loads(run("ml", "info", "task", "errors").stdout)["params"]
+        for flag in ("--compact", "--failed", "--until-finished"):
+            assert flag in run("task", "show", "--help").stdout
+        assert (
+            json.loads(run("ml", "build", "--mode", "bad", expected=2).stdout)["code"]
+            == "arguments"
+        )
         for args in (
             ("--help",),
             ("check", "--help"),
@@ -101,6 +112,51 @@ def check(binary):
             assert log.read_text() == "stdout marker\nstderr marker\n"
             assert "build.log" not in git("diff", "--cached", "--name-only")
 
+        with tempfile.TemporaryDirectory() as external:
+            env.update(
+                GEARFLOW_LOG_ROOT=external + "/logs",
+                GEARFLOW_WORKDIR=external + "/work",
+                XDG_STATE_HOME=external,
+            )
+            (root / "demo.spec").write_text(
+                "Name: demo\nVersion: 1\nRelease: alt1\n%build\ntrue\n"
+            )
+            git("add", "demo.spec")
+            (tools / "gear").write_text(
+                "#!/bin/sh\necho 'Wrote: /demo.rpm'\necho 'sisyphus_check: passed'\n"
+            )
+            assert json.loads(run("ml", "status").stdout)["package"] == "demo"
+            section = json.loads(run("ml", "spec", "--section", "build").stdout)
+            assert section["lines"] == [[4, "%build"], [5, "true"]]
+            build = json.loads(run("ml", "build").stdout)
+            assert build["rpms"] == 1
+            assert (
+                json.loads(run("ml", "explain", "last").stdout)["run"] == build["run"]
+            )
+            assert json.loads(run("ml", "diff", "--staged").stdout)["count"] == 0
+            assert "sisyphus_check: passed" in run("log", "-f").stdout
+            assert Path(
+                json.loads(run("ml", "explain", build["run"]).stdout)["log"]
+            ).exists()
+            assert "OK" in run("build").stdout
+            (tools / "gear").write_text(
+                "#!/bin/sh\necho 'Installed (but unpackaged) file(s) found:'\n"
+                "echo /usr/demo\necho 'sisyphus_check: passed'\n"
+            )
+            blocked = json.loads(run("ml", "build", "--log-path", expected=3).stdout)
+            assert blocked["rc"] == 0 and blocked["files"] == ["/usr/demo"]
+            again = json.loads(run("ml", "build", expected=3).stdout)
+            assert again["same_as"] == blocked["run"]
+            old = json.loads(
+                run("ml", "diagnose", "--log", blocked["log"], expected=3).stdout
+            )
+            assert "rc" not in old and old["code"] == "unpackaged"
+            refused = run(
+                "ml", "publish", "--gitery-only", "--run", blocked["run"], expected=3
+            )
+            assert json.loads(refused.stdout)["code"] == "unpackaged"
+            assert "unpackaged" in run("diagnose", blocked["run"], expected=3).stdout
+
         # Exercise frozen multiprocessing against a local rejecting HTTPS proxy.
         # It must return the HTTP error, without recursion or external requests.
         requests = []
@@ -124,6 +180,12 @@ def check(binary):
                 )
                 assert requests and "403" in result.stderr, result.stderr
                 assert "worker exited" not in result.stderr, result.stderr
+                for params in (("list", "-m", "scala"), ("errors", "437142")):
+                    result = run("ml", "task", *params, "--timeout", "5", expected=4)
+                    assert not result.stderr, result.stderr
+                    reply = json.loads(result.stdout)
+                    assert reply["op"] == "task " + params[0]
+                    assert reply["code"] == "task_api_unavailable", reply
             finally:
                 server.shutdown()
                 thread.join()
