@@ -102,7 +102,7 @@ run_test_build() {
     printf '\nStaged changes:\n'
     # Colorize like normal `git status`, but do not show untracked backup
     # files.  --no-pager guarantees that no `less` screen is opened.
-    git -c color.status=always --no-pager status --short --untracked-files=no
+    git -c color.status=auto --no-pager status --short --untracked-files=no
 
     log "Test build"
     info "gear --commit --hasher -- hsh --no-sisyphus-check=gpg -v --mountpoints=/proc"
@@ -116,9 +116,10 @@ run_test_build() {
         info "Build command completed successfully."
     else
         warn "Build command failed. Fix the package manually if needed."
+        return 1
     fi
 
-    ask_yes_no "Did the package build successfully; continue"
+    ask_yes_no "Create a packaging commit, sign the tag and publish to Gitery"
 }
 
 finish_update() {
@@ -173,7 +174,11 @@ finish_update() {
     git push -u origin "$TARGET_BRANCH"
     git push origin "$gear_tag"
 
-    handle_girar "$package" "$gear_tag"
+    if [[ -t 0 && -t 1 ]]; then
+        info "Published to Gitery. To submit separately: gearflow task submit --test-only ."
+    else
+        handle_girar "$package" "$gear_tag"
+    fi
 
     printf '\nDone.\n'
     printf 'Package: %s\n' "$package"

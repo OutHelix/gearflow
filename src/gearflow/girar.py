@@ -29,20 +29,24 @@ class TaskSnapshot:
         return "\n".join(lines)
 
 
-def parse_task(text: str, task_id: str) -> TaskSnapshot:
+def task_fields(text: str, task_id: str):
+    """Parse live task show, including locked and already completed tasks."""
     lines = text.splitlines()
     if not lines or not lines[0].startswith("id="):
         raise ValueError("unrecognized task show response")
-    header = dict(part.split("=", 1) for part in lines[0].split() if "=" in part)
+    header = {}
+    for part in lines[0].split():
+        key, sep, value = part.partition("=")
+        if key == "message":
+            break
+        if sep:
+            if key in header:
+                raise ValueError("duplicate task header")
+            header[key] = value
     if header.get("id") != task_id:
         raise ValueError("task ID does not match the request")
-    if header.get("locked") != "no":
-        raise ValueError("task is locked; wait until it stops building")
-    if header.get("state") not in ("NEW", "SWEPT", "TESTED", "EPERM", "FAILED"):
-        raise ValueError(
-            "task state does not allow adding rebuilds: "
-            + header.get("state", "unknown")
-        )
+    if not re.fullmatch("[A-Z_]+", header.get("state", "")):
+        raise ValueError("invalid task state")
     branch = header.get("repo", "")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", branch):
         raise ValueError("invalid repository name")
@@ -52,7 +56,26 @@ def parse_task(text: str, task_id: str) -> TaskSnapshot:
         match = re.fullmatch(r"\s+([0-9]+):([a-zA-Z0-9_]+)(?:=(.*))?", line)
         if match:
             number, field, value = match.groups()
+            if field in subtasks.get(int(number), {}):
+                raise ValueError("duplicate subtask field")
             subtasks.setdefault(int(number), {})[field] = value or ""
+    return header, dict(sorted(subtasks.items()))
+
+
+def require_editable(header):
+    if header.get("locked") != "no":
+        raise ValueError("task is locked; wait until it stops building")
+    if header.get("state") not in ("NEW", "SWEPT", "TESTED", "EPERM", "FAILED"):
+        raise ValueError(
+            "task state does not allow adding rebuilds: "
+            + header.get("state", "unknown")
+        )
+
+
+def parse_task(text: str, task_id: str) -> TaskSnapshot:
+    header, subtasks = task_fields(text, task_id)
+    require_editable(header)
+    branch = header["repo"]
 
     roots, present, actions, notices = set(), set(), [], []
     for number, subtask in sorted(subtasks.items()):

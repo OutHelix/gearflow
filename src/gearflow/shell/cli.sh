@@ -105,8 +105,9 @@ uncommitted before the final gear-commit. Without saved progress, the legacy
 Update workflow:
   Check/migrate layout -> select upstream version/tag -> fetch and merge tag
   -> update rules/spec/changelog -> gear-store-tags -> stage changes and build
-  -> user confirmation -> gear-commit -> signed gear tag -> push to Gitery
-  -> add the source package to a new or existing Girar task.
+  -> user confirmation -> gear-commit -> signed gear tag -> push to Gitery.
+In a terminal, submit separately with gearflow task submit --test-only DIR ...
+Scripts driving the legacy workflow through pipes retain the Girar prompts.
 
 Use task rebuild to add dependent packages and task run --message to start the
 task. RDB is queried against the target branch,
@@ -497,7 +498,7 @@ main() {
 
     plan_tag_scheme_change "$rules" "$spec_name" "$version" "$upstream_tag"
 
-    info "Selected version:    $version"
+    info "Selected version:    $current_version -> $version"
     info "Upstream tag:        $upstream_tag"
     if [[ "$TAG_SCHEME_CHANGE_MODE" == none ]]; then
         info "Gear source tag:     $gear_source_tag"

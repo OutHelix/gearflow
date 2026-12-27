@@ -136,7 +136,7 @@ run_saved_update() {
                 fi
                 if (( ${PREPARE_ONLY:-0} )); then
                     info "Preparation complete. Changes are uncommitted; progress is saved before build."
-                    info "Review patches and components, then run: gearflow build . --log FILE"
+                    info "Review changes, stage package files, then run: gearflow build"
                     return 0
                 fi
                 need_cmd gear
@@ -221,7 +221,10 @@ run_saved_update() {
                 fi
                 ;;
             girar)
-                if (( gitery_only )); then
+                if (( gitery_only )) || [[ -t 0 && -t 1 ]]; then
+                    if (( ! gitery_only )); then
+                        info "Published to Gitery. To submit separately: gearflow task submit --test-only ."
+                    fi
                     advance_resume_stage gitery-done
                     continue
                 fi
