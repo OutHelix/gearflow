@@ -1,0 +1,14 @@
+[
+  {"code":"plugin_resolution","keep":["maven-javadoc-plugin"],"rc":1,
+   "lines":["sisyphus_check: passed","Executing: %build","[ERROR] Plugin org.apache.maven.plugins:maven-javadoc-plugin:3.7.0 or one of its dependencies could not be resolved","[ERROR] BUILD FAILURE","error: Bad exit status from /tmp/build (%build)","sisyphus_check: failed"]},
+  {"code":"plugin_resolution","keep":["org.codehaus.mojo:build-helper-maven-plugin:3.6.0"],"rc":1,
+   "lines":["Executing: %build","[ERROR] Plugin org.codehaus.mojo:build-helper-maven-plugin:3.6.0 or one of its dependencies could not be resolved","[ERROR] Could not find artifact org.codehaus.mojo:build-helper-maven-plugin:3.6.0 in mirror-a","[ERROR] Could not find artifact org.codehaus.mojo:build-helper-maven-plugin:3.6.0 in mirror-b","[ERROR] BUILD FAILURE"]},
+  {"code":"baseline_missing","keep":["bnd-baseline-maven-plugin","previous version"],"rc":1,
+   "lines":["Executing: %build","[ERROR] Failed to execute goal biz.aQute.bnd:bnd-baseline-maven-plugin:7.0.0:baseline on project api","[ERROR] Could not find previous version of artifact org.example:api:jar","[ERROR] BUILD FAILURE","error: Bad exit status from /tmp/build (%build)"]},
+  {"code":"javadoc","keep":["xmvn-mojo","code: 2","cannot specify both --source-path and --module-source-path"],"rc":1,
+   "lines":["Executing: %build","[INFO] error: cannot specify both --source-path and --module-source-path","[ERROR] Failed to execute goal org.fedoraproject.xmvn:xmvn-mojo:4.3:javadoc on project api","[ERROR] Exit code: 2","[ERROR] BUILD FAILURE","error: Bad exit status from /tmp/build (%build)"]},
+  {"keep":["4.2-alt1"],"rc":0,
+   "lines":["Executing: %install","warning: XMvn generated dependencies","Wrote: /out/api-4.2-alt1.src.rpm","Wrote: /out/api-4.2-alt1.noarch.rpm","Wrote: /out/api-doc-4.2-alt1.noarch.rpm","Wrote: /out/api-javadoc-4.2-alt1.noarch.rpm","sisyphus_check: passed"]},
+  {"code":"unpackaged","keep":["/usr/share/java/microprofile-openapi-api/microprofile-openapi-api.jar","/usr/share/maven-metadata/microprofile-openapi-api.xml","/usr/share/maven-poms/microprofile-openapi-api.pom"],"rc":0,
+   "lines":["Executing: %install","warning: Installed (but unpackaged) file(s) found:","   /usr/share/java/microprofile-openapi-api/microprofile-openapi-api.jar","   /usr/share/maven-metadata/microprofile-openapi-api.xml","   /usr/share/maven-poms/microprofile-openapi-api.pom","Wrote: /out/api-4.2-alt1.noarch.rpm","sisyphus_check: passed"]}
+]

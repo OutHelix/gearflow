@@ -27,8 +27,26 @@ class BuildInterrupted(Exception):
         self.status = 128 + signum
 
 
+def open_build_log(path, *, exclusive=True):
+    # hasher uses tee -a /dev/stderr when resolving package lists. That
+    # opens a second file description, so the inherited descriptor must
+    # append too, or later output can overwrite part of the list.
+    def opener(name, flags):
+        return os.open(name, flags | os.O_APPEND, 0o600 if exclusive else 0o666)
+
+    return open(path, "xb" if exclusive else "wb", opener=opener)
+
+
 def run_build_command(
-    command, root: Path, output, *, stop_on_signal=False, tee=False
+    command,
+    root: Path,
+    output,
+    *,
+    stop_on_signal=False,
+    tee=False,
+    clean_tee=False,
+    env=None,
+    progress=None,
 ) -> int:
     with subprocess.Popen(
         command,
@@ -37,38 +55,70 @@ def run_build_command(
         stdout=subprocess.PIPE if tee else output,
         stderr=subprocess.STDOUT,
         start_new_session=True,
+        env=env,
     ) as process:
         previous = {}
         interrupted = None
+        deadline = None
+
+        def terminate_group():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
         def forward(signum, _frame):
-            nonlocal interrupted
+            nonlocal interrupted, deadline
             interrupted = signum
             try:
                 os.killpg(process.pid, signum)
             except ProcessLookupError:
                 pass
+            if deadline is None:
+                deadline = threading.Timer(3, terminate_group)
+                deadline.daemon = True
+                deadline.start()
 
         try:
             if threading.current_thread() is threading.main_thread():
                 for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                     previous[signum] = signal.signal(signum, forward)
             if tee:
+                from .operations import clean
+
                 terminal = sys.stdout.buffer
-                while chunk := process.stdout.read1(65536):
+                read = process.stdout.readline if clean_tee else process.stdout.read1
+                while chunk := read(65536):
                     output.write(chunk)
                     output.flush()
                     if terminal is not None:
                         try:
+                            if clean_tee:
+                                chunk = clean(chunk.decode("utf-8", "replace")).encode()
                             terminal.write(chunk)
                             terminal.flush()
                         except BrokenPipeError:
                             terminal = None
+            if progress is not None:
+                while process.poll() is None:
+                    progress()
+                    try:
+                        process.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                progress(done=True)
             status = process.wait()
             if stop_on_signal and interrupted is not None:
                 raise BuildInterrupted(interrupted)
             return status if status >= 0 else 128 - status
+        except BaseException:
+            if process.poll() is None:
+                terminate_group()
+            raise
         finally:
+            if deadline is not None:
+                deadline.cancel()
+                terminate_group()
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
 
@@ -170,7 +220,7 @@ def build_package(
             return 1
     try:
         # Without a verified repository, we can't identify protected files.
-        output = destination.open("xb" if root is None else "wb")
+        output = open_build_log(destination, exclusive=root is None)
     except OSError as error:
         if root is None and isinstance(error, FileExistsError):
             print(f"ERROR: {preflight_error}", file=sys.stderr)
