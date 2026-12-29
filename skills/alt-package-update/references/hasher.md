@@ -10,15 +10,9 @@
 относятся к Sisyphus. Файлы `apt.conf.<branch>` указывают на соответствующие
 `sources.list.<branch>` с репозиториями и ключом подписи этого бранча.
 
-Для переключения измени только строку `apt_config` в `~/.hasher/config`,
-выбрав существующий профиль. Для p10 строка выглядит так.
-
-```bash
-apt_config="$HOME/.hasher/apt.conf.p10"
-```
-
-Для другого бранча подставь его имя. Перед сборкой проверь активную строку
-`apt_config` и содержимое указанного `apt.conf` и его `sources.list`.
+Для сборки под p10 вызови `gearflow ml build --target p10`.
+Для другого бранча подставь его имя. При прямом запуске hsh передавай
+`--apt-config="$HOME/.hasher/apt.conf.p10"` и проверь источники вручную.
 Сохраняй остальные настройки, существующие профили и общий `~/hasher`.
 Если нужного профиля нет, подготовь его для целевого бранча с проверкой
 подписи репозиториев и проверь перед использованием.
@@ -44,18 +38,19 @@ gear --tree-ish="$snapshot" --describe || exit 1
 ```
 
 Подставь проверенные значения пакета, EVR, следующий свободный номер
-лога и подходящий сборщик. Сохрани значение `snapshot` между командами.
+лога и бранч для hsh. Сохрани значение `snapshot` между командами.
 
 ```bash
 package=foo
 logs_dir="$HOME/alt_work/logs/$package"
 mkdir -p -- "$logs_dir" || exit 1
 builder=hsh
+branch=p10
 log="$logs_dir/0001-$package-1.0.0-alt1-$builder.log"
 (
     set -o noclobber -o pipefail
     : >"$log" || exit 1
-    gear --tree-ish="$snapshot" --hasher -- "$builder" \
+    gear --tree-ish="$snapshot" --hasher -- "$builder" --apt-config="$HOME/.hasher/apt.conf.$branch" \
         --no-sisyphus-check=gpg -v --mountpoints=/proc 2>&1 | tee -a "$log" >/dev/null
 )
 rc=$?
