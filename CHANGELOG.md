@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2 — 2026-12-30
+
+- Run `gearflow build --target p11` or `gearflow ml build --target p11`
+  to select `~/.hasher/apt.conf.p11` for one build. The Git branch, spec
+  and global hasher configuration stay unchanged.
+- Check the selected APT sources and start a fresh hasher build when the
+  target or sources change. Compatible retries can use hsh-rebuild.
+- Keep the selected target in retry commands and include it in JSON results.
+
 ## 0.1.1 — 2026-12-27
 
 - Report unresolved Maven dependencies, Java compiler locations and failing
