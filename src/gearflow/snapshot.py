@@ -186,7 +186,53 @@ def metadata(root, env=None, check_rules=True):
     )
 
 
-def hasher():
+def build_profile(target):
+    """Choose one hasher profile and fingerprint the sources used by its aptbox."""
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", target):
+        raise Problem("invalid_target", "needs_input", next="--target p11")
+    path = Path.home() / ".hasher" / ("apt.conf." + target)
+    if not path.is_file():
+        raise Problem("missing_profile", target=target, evidence=str(path))
+    contents = path.read_text()
+    if not re.search(
+        r'(?im)(?:^|[;{])\s*(?:(?:Dir|Etc)::)*Source(?:List|Parts)\s+"', contents
+    ):
+        raise Problem("invalid_profile", target=target, evidence=str(path))
+    try:
+        dump = execute("/", "apt-config", "-c", str(path), "dump")
+    except FileNotFoundError:
+        raise Problem("missing_tool", evidence="apt-config") from None
+    if dump.returncode:
+        raise Problem("invalid_profile", target=target, evidence=str(path))
+    values = {
+        k.lower(): v
+        for k, v in re.findall(r'(?m)^([\w:.-]+)\s+"([^"]*)";', dump.stdout)
+    }
+    base = Path(values.get("dir", "/")) / values.get("dir::etc", "/etc/apt")
+    main = values.get("dir::etc::sourcelist")
+    parts = values.get("dir::etc::sourceparts", "sources.list.d")
+    files = [base / main] if main and main not in ("-", "/dev/null") else []
+    if parts and parts not in ("-", "/dev/null"):
+        files.extend(sorted((base / parts).glob("*.list")))
+    sources = []
+    for source in files:
+        if not source.is_file():
+            raise Problem("missing_sources", target=target, evidence=str(source))
+        for line in source.read_text().splitlines():
+            line = line.partition("#")[0].strip()
+            if not line.startswith(("rpm ", "rpm\t")):
+                continue
+            fields = re.sub(r"\[[^]]*\]", "", line).split()
+            suites = "/".join(fields[1:3]).lower().split("/")
+            if target.lower() not in suites:
+                raise Problem("profile_mismatch", target=target, evidence=str(source))
+            sources.append(line)
+    if not sources:
+        raise Problem("missing_sources", target=target, evidence=str(path))
+    return str(path), digest([contents, sources])
+
+
+def hasher(target=None):
     """Only read literal assignments. Never source the user's shell config."""
     config = Path.home() / ".hasher/config"
     text = config.read_text(errors="replace") if config.is_file() else ""
@@ -207,6 +253,17 @@ def hasher():
         return ""
 
     work = os.environ.get("GEARFLOW_WORKDIR") or literal("workdir") or "~/hasher"
+    path = Path(work).expanduser()
+    if not path.is_absolute() or "$" in work or chr(96) in work:
+        raise Problem("unknown_workdir", "needs_input", next="GEARFLOW_WORKDIR")
+    if target is not None:
+        apt, sources = build_profile(target)
+        return dict(
+            profile=target,
+            apt_config=apt,
+            workdir=str(path.resolve()),
+            config=digest([text, apt, sources]),
+        )
     apt = literal("apt_config")
     profile = os.environ.get("GEARFLOW_PROFILE", "")
     found = set(
@@ -219,9 +276,6 @@ def hasher():
         if profile and profile.lower() != observed:
             raise Problem("profile_mismatch", profile=observed, configured=profile)
         profile = observed
-    path = Path(work).expanduser()
-    if not path.is_absolute() or "$" in work or chr(96) in work:
-        raise Problem("unknown_workdir", "needs_input", next="GEARFLOW_WORKDIR")
     apt_path = Path(apt).expanduser() if apt else None
     stamp = apt_path.stat().st_mtime_ns if apt_path and apt_path.is_file() else None
     return dict(
@@ -231,11 +285,12 @@ def hasher():
     )
 
 
-def inspect(root, tracked=False, write=False):
+def inspect(root, tracked=False, write=False, target=None):
     change = changes(root)
     saved = checkpoint(root)
     branch = git(root, "branch", "--show-current") or "detached"
-    target = os.getenv("TARGET_BRANCH") or saved.get("branch", "sisyphus")
+    profile = hasher(target)
+    target = target or os.getenv("TARGET_BRANCH") or saved.get("branch", "sisyphus")
     head = git(root, "rev-parse", "--verify", "HEAD", optional=True)
     data = dict(
         root=str(root),
@@ -244,7 +299,7 @@ def inspect(root, tracked=False, write=False):
         target=target,
         checkpoint=saved.get("stage"),
         saved=saved,
-        **hasher(),
+        **profile,
     )
     if change["conflicts"] or change["merge"]:
         try:

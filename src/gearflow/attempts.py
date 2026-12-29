@@ -327,7 +327,7 @@ def build(args, ui=None):
     tracked = False
     if ui:
         tracked = ui.select(root, args)
-    data, change, reason = inspect(root, tracked, write=True)
+    data, change, reason = inspect(root, tracked, write=True, target=args.target)
     skipped = ([] if tracked else change["tracked"]) + change["untracked"]
     if reason:
         paths = change["conflicts"] or change["tracked"]
@@ -352,7 +352,11 @@ def build(args, ui=None):
         raise Problem("stale_snapshot")
     if getattr(args, "guard_unstaged", False) and change["tracked"]:
         latest = last_attempt(data)
-        if latest and latest["snapshot"].get("index_id") == data["index_id"]:
+        if (
+            latest
+            and latest["snapshot"].get("target") == data["target"]
+            and latest["snapshot"].get("index_id") == data["index_id"]
+        ):
             raise Problem(
                 "unchanged_index",
                 previous=latest["run"],
@@ -416,6 +420,8 @@ def build(args, ui=None):
         cmd.extend(HSH_OPTIONS)
         if builder == "hsh":
             cmd.append("--lazy-cleanup")
+            if args.target:
+                cmd.append("--apt-config=" + data["apt_config"])
         previous = prior_result(data)
         run, path, output = allocate(data["package"])
         item = dict(
@@ -485,6 +491,10 @@ def build(args, ui=None):
                 invalid = "unverified_chroot"
             save(marker, dict(key=key, invalid=invalid))
         answer = dict(run=run, builder=builder, **result)
+        if args.target:
+            answer["target"] = args.target
+            if ui and data["branch"] != args.target:
+                answer["local_only"] = True
         if why and (previous or why != "no_saved_environment"):
             answer["builder_reason"] = why
         if result["status"] == "ok" or ui:

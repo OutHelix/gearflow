@@ -24,7 +24,7 @@ CODES = {
     "runs": "invalid_record not_repository invalid_package",
     "diff": "run_not_found wrong_repository snapshot_unavailable invalid_path not_repository",
     "explain": "run_not_found invalid_record log_not_found",
-    "build": "merge_conflict merge_pending profile_mismatch checkpoint_pending checkpoint_changed invalid_checkpoint unstaged_changes unchanged_index incompatible_chroot unknown_workdir missing_tool busy unsafe_path unsafe_snapshot missing_stored_tags unsupported_spec missing_file ambiguous_spec stale_snapshot missing_head not_repository git_failed",
+    "build": "invalid_target missing_profile invalid_profile missing_sources merge_conflict merge_pending profile_mismatch checkpoint_pending checkpoint_changed invalid_checkpoint unstaged_changes unchanged_index incompatible_chroot unknown_workdir missing_tool busy unsafe_path unsafe_snapshot missing_stored_tags unsupported_spec missing_file ambiguous_spec stale_snapshot missing_head not_repository git_failed",
     "diagnose": "run_not_found invalid_record log_not_found unpackaged plugin_resolution maven_dependency java_compile baseline_missing javadoc build_requires file_not_found file_conflict environment check_failed sisyphus_check build_failed interrupted unknown",
 }
 
@@ -154,6 +154,11 @@ def register(commands, machine=False):
             )
     paging(parsers["status"])
     p = parsers["build"]
+    p.add_argument(
+        "--target",
+        metavar="BRANCH",
+        help="build with ~/.hasher/apt.conf.BRANCH, e.g. --target p11 (keeps the Git branch and spec)",
+    )
     p.add_argument("--mode", choices=["auto", "hsh", "hsh-rebuild"], default="auto")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--staged", action="store_true", help="build only the index")
@@ -444,6 +449,8 @@ class Terminal:
 
     def start(self, data, builder, path, tee, why):
         label = f"{data['package']} {data['evr']} · {builder}"
+        if "apt_config" in data:
+            label += " · ALT " + data["target"]
         if why:
             label += " (" + why.replace("_", " ") + ")"
         print(label, flush=True)
@@ -530,6 +537,9 @@ class Terminal:
                 "unpackaged": "Installed files are missing from the package. Publication is blocked.",
                 "stale_build": "The current tree differs from the verified build. Review git status.",
                 "profile_mismatch": "Check the ALT target and hasher profile before building.",
+                "missing_profile": "Select an existing ~/.hasher/apt.conf.BRANCH with --target BRANCH.",
+                "invalid_profile": "Check the APT profile and its SourceList or SourceParts settings.",
+                "missing_sources": "Check the enabled RPM sources in the APT profile.",
                 "packager_required": "Set the RPM %packager macro in ~/.rpmmacros, then resume.",
                 "incompatible_chroot": "No compatible saved environment. Use gearflow build --mode hsh.",
                 "busy": "Another operation holds the lock. Retry after it finishes.",
@@ -566,6 +576,8 @@ class Terminal:
             directory = shlex.quote(str(self.directory))
             suffix = "" if directory == "." else " " + directory
             if result["status"] == "ok":
+                if result.get("local_only"):
+                    return
                 if result.get("publish_blocker"):
                     print("Publication blocked by unstaged changes. Review: git diff")
                     return
@@ -582,6 +594,7 @@ class Terminal:
             else:
                 print(
                     f"Review: gearflow diagnose {result['run']} · Retry: gearflow build{suffix}"
+                    + (" --target " + result["target"] if result.get("target") else "")
                 )
         elif "next" in result:
             print("Next:", result["next"])

@@ -102,6 +102,7 @@ def parser() -> argparse.ArgumentParser:
         description="""Local builds
   gearflow status
   gearflow build                       gearflow log -f
+  gearflow build --target p11
   gearflow runs                        gearflow diagnose b1
 
 Updates and publication
@@ -263,6 +264,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if options.command == "build":
         if not options.log:
             root.error("empty log path, e.g. gearflow build --log ../build.log")
+        if options.target is not None:
+            root.error(
+                "use --target without legacy --log, e.g. gearflow build --target p11"
+            )
         if options.tracked or options.staged or options.mode != "auto":
             root.error(
                 "choose legacy --log or snapshot build, e.g. gearflow build --staged"

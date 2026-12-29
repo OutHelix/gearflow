@@ -337,7 +337,11 @@ def push_snapshot(root, item, progress, journal, args, ui):
 
     def verify():
         try:
-            data, change, reason = inspect(root, write=True)
+            data, change, reason = inspect(
+                root,
+                write=True,
+                target=expected["target"] if expected.get("apt_config") else None,
+            )
         except Problem as exc:
             raise Problem("stale_build") from exc
         head = data["head"]
