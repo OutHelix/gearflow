@@ -60,6 +60,114 @@ exit "$GEARFLOW_TEST_BUILD_RC"
 
 
 class SnapshotTests(ShortFixture):
+    def test_build_target_is_local_to_one_invocation(self):
+        self.staged()
+        self.env["HOME"] = str(self.tool_dir)
+        profiles = self.tool_dir / ".hasher"
+        profiles.mkdir()
+        config = profiles / "config"
+        config.write_text('apt_config="$HOME/.hasher/apt.conf.sisyphus"\n')
+        before = (
+            config.read_bytes(),
+            self.git("rev-parse", "HEAD"),
+            (self.repo / ".git/index").read_bytes(),
+        )
+        self.tool("apt-config", 'cat "$2"')
+        for branch in ("p11", "c10f2"):
+            (profiles / ("apt.conf." + branch)).write_text(
+                f'Dir::Etc::SourceList "{profiles}/sources.list.{branch}";\nDir::Etc::SourceParts "{profiles}/parts";\n'
+            )
+            (profiles / ("sources.list." + branch)).write_text(
+                f"rpm [alt] https://example.invalid {branch}/branch/x86_64 classic\n"
+            )
+        for builder in ("hsh", "hsh-rebuild"):
+            self.tool(
+                builder,
+                '''echo "$*" >> "$HOME/flags"
+mkdir -p "$GEARFLOW_WORKDIR/chroot/usr"
+touch "$GEARFLOW_WORKDIR/chroot/usr"
+echo "Wrote: /demo.rpm"
+echo "sisyphus_check: passed"''',
+            )
+        args = ("build", "--target", "p11")
+        human = self.command(*args)
+        self.assertSuccess(human)
+        self.assertIn("ALT p11", human.stdout)
+        self.assertNotIn("gearflow publish", human.stdout)
+        self.assertEqual(self.ml(*args)["builder"], "hsh-rebuild")
+        source = profiles / "sources.list.p11"
+        source.write_text(source.read_text().replace("classic", "updates"))
+        self.assertEqual(self.ml(*args)["builder"], "hsh")
+        switched = self.ml("build", "--target", "c10f2")
+        self.assertEqual((switched["target"], switched["builder"]), ("c10f2", "hsh"))
+        self.assertEqual(self.ml("build")["builder"], "hsh")
+        flags = (self.tool_dir / "flags").read_text().splitlines()
+        self.assertIn("--apt-config=" + str(profiles / "apt.conf.p11"), flags[0])
+        self.assertNotIn("--apt-config", flags[1])
+        self.assertIn("--apt-config=" + str(profiles / "apt.conf.c10f2"), flags[3])
+        self.assertNotIn("--apt-config", flags[4])
+        self.assertNotIn("--target=", str(flags))
+        self.assertEqual(
+            (
+                config.read_bytes(),
+                self.git("rev-parse", "HEAD"),
+                (self.repo / ".git/index").read_bytes(),
+            ),
+            before,
+        )
+        self.assertEqual(self.git("branch", "--show-current"), "sisyphus")
+        self.assertIn("Release: alt1", (self.tool_dir / "calls.spec").read_text())
+        self.assertIn("--target", self.ml("info", "build")["params"])
+        for shell in ("fish", "bash"):
+            self.assertIn("--target", self.command("completion", shell).stdout)
+
+    def test_build_target_retry_preserves_profile(self):
+        self.staged()
+        self.env["HOME"] = str(self.tool_dir)
+        profiles = self.tool_dir / ".hasher"
+        profiles.mkdir()
+        (profiles / "apt.conf.p11").write_text(
+            f'Dir::Etc::SourceList "{profiles}/p11.list";\nDir::Etc::SourceParts "/dev/null";\n'
+        )
+        (profiles / "p11.list").write_text(
+            "rpm https://example.invalid p11/branch/x86_64 classic\n"
+        )
+        self.tool("apt-config", 'cat "$2"')
+        self.tool("hsh", "echo 'error: File not found: /usr/bin/test'; exit 1")
+        proc = self.command("build", "--target", "p11")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Retry: gearflow build --target p11", proc.stdout)
+        self.assertEqual(
+            self.ml("build", "--target", "p11", exit_code=1)["target"], "p11"
+        )
+
+    def test_explicit_target_never_falls_back_to_default_sources(self):
+        self.staged()
+        self.env["HOME"] = str(self.tool_dir)
+        self.tool("apt-config", 'cat "$2"')
+        args = ("build", "--target", "p11")
+        self.assertEqual(self.ml(*args, exit_code=3)["code"], "missing_profile")
+        self.assertEqual(
+            self.ml("build", "--target", "../p11", exit_code=2)["code"],
+            "invalid_target",
+        )
+        profiles = self.tool_dir / ".hasher"
+        parts = profiles / "parts"
+        parts.mkdir(parents=True)
+        apt = profiles / "apt.conf.p11"
+        apt.write_text("# empty\n")
+        self.assertEqual(self.ml(*args, exit_code=3)["code"], "invalid_profile")
+        apt.write_text(
+            f'Dir::Etc::SourceList "/dev/null";\nDir::Etc::SourceParts "{parts}";\n'
+        )
+        self.assertEqual(self.ml(*args, exit_code=3)["code"], "missing_sources")
+        (parts / "wrong.list").write_text(
+            "rpm https://example.invalid p10/branch/noarch classic\n"
+        )
+        self.assertEqual(self.ml(*args, exit_code=3)["code"], "profile_mismatch")
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.logs.exists())
+
     def test_narrow_terminal_progress_no_ansi(self):
         self.staged()
         self.tool(

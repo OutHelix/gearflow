@@ -60,6 +60,8 @@ def check(binary):
 
         assert run("--version").stdout.startswith("gearflow ")
         assert "build" in json.loads(run("ml", "info").stdout)["operations"]
+        assert "--target" in json.loads(run("ml", "info", "build").stdout)["params"]
+        assert "--target" in run("build", "--help").stdout
         assert "-m" in json.loads(run("ml", "info", "task", "list").stdout)["params"]
         assert "ID" in json.loads(run("ml", "info", "task", "errors").stdout)["params"]
         for flag in ("--compact", "--failed", "--until-finished"):
