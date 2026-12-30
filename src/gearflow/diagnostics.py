@@ -114,8 +114,124 @@ def brief(line):
     return line if len(line) <= 260 else line[:169] + " … " + line[-86:]
 
 
-def analyze(path, rc=None, limit=8, offset=0):
-    return analyze_lines(tail(path), rc, limit, offset)
+# Only inspect earlier output for failures without a precise diagnosis.
+# Skip whole blocks of routine output before decoding or running regexes.
+MARKERS = (
+    b"error",
+    b"fail",
+    b"not ok",
+    b"executing",
+    b"bad exit",
+    b"exception",
+    b"assert",
+)
+CONCRETE = re.compile(
+    r"\b\w+(?:Error|Exception):\s*\S|(?:^|:\s)(?:fatal )?error(?:\[\w+\])?:\s*\S|^E\s+(?:assert|[\w.]+Error)\b"
+)
+NOISE = re.compile(
+    r"^(?:#\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|TAP version|(?:npm\s+)?warn(?:ing)?\b|\[warn(?:ing)?\]|hsh-rebuild:|at\s+)|\bwarning:|ERR_TEST_FAILURE|test failed['\"]?$",
+    re.I,
+)
+
+
+def candidates(stream):
+    while True:
+        base = stream.tell()
+        block = stream.read(MAX_BYTES)
+        if not block:
+            return
+        if not block.endswith(b"\n"):
+            rest = stream.readline(MAX_BYTES)
+            if len(rest) == MAX_BYTES and not rest.endswith(b"\n"):
+                block = block[: block.rfind(b"\n") + 1]
+                while rest and not rest.endswith(b"\n"):
+                    rest = stream.readline(MAX_BYTES)
+            else:
+                block += rest
+        lower = block.lower()
+        if not any(marker in lower for marker in MARKERS):
+            continue
+        for raw in block.splitlines(keepends=True):
+            lower = raw.lower()
+            if len(raw) <= 8192 and any(marker in lower for marker in MARKERS):
+                yield base, clean(raw.decode("utf8", "replace")).strip()
+            base += len(raw)
+
+
+def seek_phase(stream, stage):
+    """Skip unrelated RPM phases, including compiler probes before %check."""
+    marker = f"Executing(%{stage})".encode()
+    end = stream.seek(0, 2)
+    while end:
+        start = max(0, end - MAX_BYTES)
+        stream.seek(start)
+        pos = stream.read(end - start + len(marker)).rfind(marker)
+        if pos >= 0:
+            stream.seek(start + pos)
+            return
+        end = start
+    stream.seek(0)
+
+
+def analyze(path, rc=None, limit=8, offset=0, metadata=None):
+    lines = tail(path)
+    result = analyze_lines(lines, rc, limit, offset)
+    if result.get("code") not in ("check_failed", "unknown", "build_failed") or (
+        rc is None and result.get("check") == "passed"
+    ):
+        return result
+    cause = test = summary = None
+    check = result.get("code") == "check_failed"
+    stage = None
+    failed_phase = phase(lines)
+    failed_count = next(
+        (s for s in reversed(lines) if re.fullmatch(r"#\s*fail\s+[1-9]\d*", s)), None
+    )
+    with path.open("rb") as stream:
+        if failed_phase in ("check", "build"):
+            seek_phase(stream, failed_phase)
+        for pos, line in candidates(stream):
+            if m := re.match(r"Executing[:(]\s*%(\w+)", line):
+                stage = m[1]
+                cause = test = summary = None
+            elif "Bad exit status" in line:
+                check = check or "%check" in line
+                break
+            elif re.match(r"^#\s*fail\s+[1-9]\d*$", line):
+                summary = (pos, line)
+            elif NOISE.search(line) or line.startswith(("+ ", "RPM build errors:")):
+                continue
+            elif CONCRETE.search(line):
+                # Prefer a language exception or compiler location to a generic wrapper.
+                if not cause or (
+                    not line.lower().startswith("error:")
+                    and cause[1].lower().startswith("error:")
+                ):
+                    cause = (pos, line)
+            elif re.match(r"^(?:not ok |FAIL[: ]|FAILED |Assertion failed)", line):
+                test = test or (pos, line)
+            if cause and stage == failed_phase:
+                if check and test and failed_count:
+                    summary = (None, failed_count)
+                    break
+                if stage == "build" and re.search(
+                    r":\d+(?::\d+)?: (fatal )?error:", cause[1]
+                ):
+                    break
+    details = [pair for pair in (cause, test, summary) if pair]
+    if metadata is not None:
+        metadata["diagnostic_offset"] = details[0][0] if details else None
+    if stage == "check" and (summary or test):
+        check = True
+    if details and (check or rc or cause):
+        result.pop("cause_unknown", None)
+        result.update(
+            status="error",
+            code="check_failed" if check else "build_failed",
+            phase="check" if check else stage or result.get("phase"),
+            evidence=[brief(s) for _, s in details],
+        )
+    return result
 
 
 def useful_context(lines):
@@ -124,6 +240,7 @@ def useful_context(lines):
         s
         for s in lines
         if s
+        and not NOISE.search(s)
         and not re.search(
             r"Bad exit status|pagefaults|^\d+\.\d+user |^RPM build errors:|"
             r"^hsh-rebuild: rebuild of |^\[ERROR\]\s*(?:$|->|Re-run|To see|For more|\[Help)|"
@@ -131,12 +248,15 @@ def useful_context(lines):
             s,
         )
     ]
+    for line in filtered:
+        if CONCRETE.search(line):
+            return [line]
     for line in reversed(filtered):
         if re.search(
             r"^\[ERROR\] |^FAIL[: ]|^FAILED |assertion.*failed|^fatal:|^E: ", line, re.I
         ):
             return [line]
-    return filtered[-2:] or lines[-1:]
+    return filtered[-2:]
 
 
 def focus(lines, result, limit):

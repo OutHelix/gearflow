@@ -484,7 +484,7 @@ def build(args, ui=None):
                 output.write((str(exc) + "\n").encode("utf-8", "replace"))
         item["duration"] = round(time.monotonic() - start, 2)
         if rc is not None:
-            result = analyze(path, rc, limit=120)
+            result = analyze(path, rc, limit=120, metadata=item)
             if previous and same_failure(result, previous["result"]):
                 result["same_as"] = previous["run"]
         item["result"] = result

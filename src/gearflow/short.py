@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import __version__, attempts
-from .diagnostics import analyze, brief, diagnose, focus, follow, phase, tail
+from .diagnostics import MAX_BYTES, analyze, brief, diagnose, focus, follow, phase, tail
 from .operations import EXITS, Problem, clean, git, page, repository
 from .snapshot import changes, private_index
 
@@ -326,14 +326,19 @@ def details(args, ui):
     result = dict(saved)
     # Upgrade archived diagnostics without changing the publication record.
     if (
-        saved.get("rc") is not None
+        "diagnostic_offset" not in item
+        and saved.get("rc") is not None
         and saved.get("status") in ("error", "unknown")
         and log.is_file()
     ):
-        updated = analyze(log, saved["rc"], limit=120)
+        updated = analyze(log, saved["rc"], limit=120, metadata=item)
         if updated["status"] in ("error", "blocked"):
             result = updated
-            if saved.get("code") == updated.get("code") and "same_as" in saved:
+            if (
+                saved.get("evidence") == updated.get("evidence")
+                and saved.get("code") == updated.get("code")
+                and "same_as" in saved
+            ):
                 result["same_as"] = saved["same_as"]
     result.update(
         run=item["run"],
@@ -357,6 +362,21 @@ def details(args, ui):
         else:
             lines = tail(log)
             if not args.source and not offset:
+                if (
+                    item.get("diagnostic_offset") is not None
+                    and result.get("evidence")
+                    and not any(result["evidence"][0] in s for s in lines)
+                ):
+                    with log.open("rb") as stream:
+                        stream.seek(item["diagnostic_offset"])
+                        lines = (
+                            stream.read(MAX_BYTES)
+                            .decode("utf8", "replace")
+                            .splitlines()[: args.limit]
+                        )
+                    return dict(
+                        result, source="lines", lines=[brief(clean(s)) for s in lines]
+                    )
                 offset = focus(lines, result, args.limit)
             result["offset"] = offset
             values = [brief(line) for line in lines]

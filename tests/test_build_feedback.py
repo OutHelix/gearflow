@@ -117,6 +117,67 @@ class BuildFeedback(ShortFixture):
         self.ml("runs", "--package", "../demo", exit_code=2)
         self.ml("diagnose", "last", "--log", str(path), exit_code=2)
 
+    def test_token_redaction_in_syntax_error(self):
+        from gearflow.operations import clean
+
+        for line in (
+            "Unexpected token 'private-value'",
+            "SyntaxError: Unexpected token 'with' token=private-value",
+            "token 'private-value'",
+        ):
+            self.assertNotIn("private-value", clean(line))
+
+    def test_tap_failure_before_tail(self):
+        self.staged()
+        self.env.update(TARGET_BRANCH="c10f2", GEARFLOW_PROFILE="c10f2")
+        body = (
+            "Executing(%build):\ncc: error: ignored probe\nExecuting(%check):\n"
+            "# warning: SyntaxError: red herring\n"
+            "# \x1b[31mSyntaxError: Unexpected token 'with'\x1b[m token=secret-value\n"
+            "not ok 1 - module load\n"
+            + "ok 2 - other test\n" * 20000
+            + "# fail 7\n# todo 0\n# duration_ms 1588.496989\nerror: Bad exit status from /tmp/x (%check)"
+        )
+        path = self.fixture(body)
+        for args in (
+            ("build",),
+            ("diagnose", "last"),
+            ("diagnose", "--log", path),
+            ("explain", "b1"),
+        ):
+            reply = self.ml(*args, exit_code=1)
+            self.assertEqual(reply["code"], "check_failed")
+            self.assertIn("SyntaxError: Unexpected token 'with'", reply["evidence"][0])
+            self.assertIn("# fail 7", reply["evidence"])
+            for noise in (
+                "duration_ms",
+                "todo",
+                "secret-value",
+                "red herring",
+                "ignored probe",
+            ):
+                self.assertNotIn(noise, str(reply))
+            if args[0] == "build":
+                self.assertLess(len(json.dumps(reply).encode()), 520)
+        self.assertIn("SyntaxError", reply["lines"][0])
+
+    def test_compiler_before_cleanup_and_legacy_target(self):
+        self.staged()
+        self.fixture(
+            "Executing(%build):\nmain.c:42: error: unknown type name foo\n"
+            + "cleanup\n" * 900
+            + END
+        )
+        reply = self.ml("build", exit_code=1)
+        self.assertIn("main.c:42", reply["evidence"][0])
+        path = self.logs / "demo/b1.json"
+        saved = json.loads(path.read_text())
+        saved["snapshot"].pop("target")
+        path.write_text(json.dumps(saved))
+        self.assertNotIn("target", self.ml("diagnose", "b1", exit_code=1))
+        self.assertEqual(self.ml("runs")["count"], 1)
+        self.assertEqual(self.ml("runs", "--target", "sisyphus")["count"], 0)
+
     def test_check_and_redaction(self):
         self.staged()
         for command in ["+ test 2 = 3", "+ test CI_TOKEN=private-value"]:

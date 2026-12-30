@@ -32,8 +32,10 @@ def clean(text):
     )
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", "", text)
     text = re.sub(r"(?i)(://)[^/\s@]+@", r"\1***@", text)
+    # Keep quoted language keywords in parser diagnostics, never arbitrary token values.
     return re.sub(
-        r"(?i)(?<![a-z0-9])(password|passwd|passphrase|secret|token|authorization|bearer|api[-_]?key)(\s*[:=]\s*|\s+).*",
+        r"(?i)(?<![a-z0-9])(?!(?<=unexpected )token\s+['\"](?:with|import|export|class|const|let|await|function|return|var)['\"])"
+        r"(password|passwd|passphrase|secret|token|authorization|bearer|api[-_]?key)(\s*[:=]\s*|\s+).*",
         r"\1=***",
         text,
     )
