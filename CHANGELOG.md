@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4 — 2026-12-30
+
+- Reuse a compatible hasher environment when switching between an explicit
+  target and the same default profile, in either direction.
+- Compare the contents of the hasher configuration, APT profile, source
+  list and source fragments. Touching those files no longer forces hsh.
+- Run repository tests in temporary home directories independent of the
+  user's hasher configuration.
+
 ## 0.1.3 — 2026-12-30
 
 - Keep local RPMs and SRPMs in separate repositories for each ALT branch
