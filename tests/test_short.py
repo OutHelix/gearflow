@@ -73,7 +73,7 @@ class SnapshotTests(ShortFixture):
             (self.repo / ".git/index").read_bytes(),
         )
         self.tool("apt-config", 'cat "$2"')
-        for branch in ("p11", "c10f2"):
+        for branch in ("p11", "c10f2", "sisyphus"):
             (profiles / ("apt.conf." + branch)).write_text(
                 f'Dir::Etc::SourceList "{profiles}/sources.list.{branch}";\nDir::Etc::SourceParts "{profiles}/parts";\n'
             )
@@ -101,7 +101,24 @@ echo "sisyphus_check: passed"''',
         switched = self.ml("build", "--target", "c10f2")
         self.assertEqual((switched["target"], switched["builder"]), ("c10f2", "hsh"))
         self.assertEqual(self.ml("build")["builder"], "hsh")
+        self.ml("build", "--target", "sisyphus")
         flags = (self.tool_dir / "flags").read_text().splitlines()
+        for row in flags[:3]:
+            self.assertIn("--repo=" + str(self.work / "repo.p11"), row)
+        self.assertIn("--repo=" + str(self.work / "repo.c10f2"), flags[3])
+        for row in flags[4:]:
+            self.assertNotIn("--repo=", row)
+        page = self.ml("runs", "--target", "p11", "--limit", "1")
+        self.assertEqual(page["count"], 3)
+        self.assertEqual(page["runs"][0]["target"], "p11")
+        self.assertIn("--target p11", page["next"])
+        for op in ("diagnose", "explain"):
+            result = self.ml(op, "last", "--target", "p11")
+            self.assertEqual((result["run"], result["target"]), ("b3", "p11"))
+            self.assertEqual(self.ml(op, "b4")["target"], "c10f2")
+            self.assertIn("c10f2", self.command(op, "b4").stdout)
+            self.ml(op, "b4", "--target", "p11", exit_code=3)
+        self.assertIn("p11", self.command("runs", "--target", "p11").stdout)
         self.assertIn("--apt-config=" + str(profiles / "apt.conf.p11"), flags[0])
         self.assertNotIn("--apt-config", flags[1])
         self.assertIn("--apt-config=" + str(profiles / "apt.conf.c10f2"), flags[3])
@@ -118,8 +135,61 @@ echo "sisyphus_check: passed"''',
         self.assertEqual(self.git("branch", "--show-current"), "sisyphus")
         self.assertIn("Release: alt1", (self.tool_dir / "calls.spec").read_text())
         self.assertIn("--target", self.ml("info", "build")["params"])
+        for op in ("runs", "diagnose", "explain"):
+            self.assertIn("--target", self.ml("info", op)["params"])
         for shell in ("fish", "bash"):
             self.assertIn("--target", self.command("completion", shell).stdout)
+
+    def test_configured_output_paths_cannot_redirect_a_branch_build(self):
+        self.staged()
+        self.env.update(
+            HOME=str(self.tool_dir), TARGET_BRANCH="p11", GEARFLOW_PROFILE="p11"
+        )
+        config = self.tool_dir / ".hasher/config"
+        config.parent.mkdir()
+        config.write_text("repo_bin=/other/bin\nrepo_src=/other/src\ntarget=aarch64\n")
+        self.tool("hsh", 'echo "$*" > "$HOME/flags"; echo "sisyphus_check: passed"')
+        self.ml("build")
+        flags = (self.tool_dir / "flags").read_text()
+        self.assertIn(
+            "--repo-bin=" + str(self.work / "repo.p11/aarch64/RPMS.hasher"), flags
+        )
+        self.assertIn("--repo-src=" + str(self.work / "repo.p11/SRPMS.hasher"), flags)
+
+    def test_local_dependency_is_scoped_to_branch(self):
+        self.staged()
+        self.tool(
+            "hsh",
+            r"""repo="$GEARFLOW_WORKDIR/repo"
+for arg; do case "$arg" in --repo=*) repo=$(echo "$arg" | cut -d= -f2-);; esac; done
+mkdir -p "$repo/SRPMS.hasher" "$repo/x86_64/RPMS.hasher"
+rpm="$repo/x86_64/RPMS.hasher/demo-1.0-alt1.rpm"
+if grep -q 'Name: consumer' "$GEARFLOW_TEST_TRACE.spec"; then
+    [ "$(cat "$rpm")" = "$TARGET_BRANCH" ] || exit 9
+else
+    echo "$TARGET_BRANCH" > "$rpm"
+    echo "$TARGET_BRANCH" > "$repo/SRPMS.hasher/demo-1.0-alt1.src.rpm"
+fi
+echo 'Wrote: /demo.rpm'
+echo 'sisyphus_check: passed'
+""",
+        )
+        for target in ("sisyphus", "p11", "c10f2"):
+            self.env.update(TARGET_BRANCH=target, GEARFLOW_PROFILE=target)
+            self.ml("build")
+        spec = "altlinux/demo.spec"
+        self.write(
+            spec, (self.repo / spec).read_text().replace("Name: demo", "Name: consumer")
+        )
+        self.git("add", spec)
+        for target in ("p11", "sisyphus", "c10f2"):
+            self.env.update(TARGET_BRANCH=target, GEARFLOW_PROFILE=target)
+            self.assertEqual(self.ml("build")["package"], "consumer")
+            folder = self.work / ("repo" if target == "sisyphus" else "repo." + target)
+            self.assertEqual(
+                (folder / "SRPMS.hasher/demo-1.0-alt1.src.rpm").read_text().strip(),
+                target,
+            )
 
     def test_build_target_retry_preserves_profile(self):
         self.staged()

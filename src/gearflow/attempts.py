@@ -98,7 +98,7 @@ def record(run):
     raise Problem("run_not_found", next="run")
 
 
-def history(data):
+def history(data, target=None):
     for path in sorted(
         external(logs() / data["package"]).glob("b[0-9]*.json"),
         key=lambda p: int(p.stem[1:]) if p.stem[1:].isdigit() else 0,
@@ -113,14 +113,16 @@ def history(data):
             or item["log"] != str(path.with_suffix(".log"))
         ):
             raise Problem("invalid_record")
+        if target is not None and item["snapshot"].get("target") != target:
+            continue
         if "root" not in data or item["snapshot"].get("root") == data["root"]:
             yield item
 
 
-def package_history(root):
+def package_history(root, target=None):
     # Log inspection still works while the packager is editing the EVR.
     _, text, _, _ = indexed_spec(root)
-    return history(dict(root=str(root), package=source_name(text)))
+    return history(dict(root=str(root), package=source_name(text)), target)
 
 
 def last_attempt(data):

@@ -210,6 +210,10 @@ def register(commands, machine=False):
     p.add_argument("run", metavar="RUN|last")
     p.add_argument("--source", choices=["lines", "files", "skipped"])
     paging(p)
+    for name in ("runs", "diagnose", "explain"):
+        parsers[name].add_argument(
+            "--target", metavar="BRANCH", help="filter saved attempts by ALT branch"
+        )
     return parsers
 
 
@@ -265,7 +269,7 @@ def info(parsers, op, topic=None):
 def run_list(args, ui):
     command = "gearflow runs" if ui else "gearflow ml runs"
     if args.package is None:
-        items = attempts.package_history(repository("."))
+        items = attempts.package_history(repository("."), args.target)
     else:
         from .girar import package_name
 
@@ -273,12 +277,15 @@ def run_list(args, ui):
             name = package_name(args.package)
         except ValueError:
             raise Problem("invalid_package", "needs_input", next="--package") from None
-        items = attempts.history(dict(package=name))
+        items = attempts.history(dict(package=name), args.target)
         command += " --package " + name
+    if args.target:
+        command += " --target " + shlex.quote(args.target)
     entries = []
     for item in items:
         result = item["result"]
         row = dict(
+            target=item["snapshot"].get("target"),
             run=item["run"],
             builder=item["builder"],
             duration=item.get("duration"),
@@ -294,17 +301,20 @@ def run_list(args, ui):
 def details(args, ui):
     if args.command == "runs":
         return run_list(args, ui)
+    target = getattr(args, "target", None)
     run = getattr(args, "run", None)
     if run == "":
         raise Problem("arguments", "needs_input", next="RUN|last")
     if not run or run == "last":
         root = repository(".")
-        items = attempts.package_history(root)
+        items = attempts.package_history(root, target)
         item = next(items, None)
         if not item:
             raise Problem("run_not_found")
     else:
         item = attempts.record(run)
+        if target is not None and item["snapshot"].get("target") != target:
+            raise Problem("run_not_found", target=target)
     log = Path(item["log"])
     if args.command == "log":
         if args.follow:
@@ -328,6 +338,7 @@ def details(args, ui):
     result.update(
         run=item["run"],
         package=item["snapshot"]["package"],
+        target=item["snapshot"].get("target"),
         builder=item["builder"],
         builder_reason=item.get("builder_reason"),
     )
@@ -524,6 +535,8 @@ class Terminal:
                 print(
                     "Index matches the last build. Review unstaged edits with git diff."
                 )
+        if op in ("diagnose", "explain") and result.get("target"):
+            print("ALT", result["target"])
         if result.get("code") == "unknown" and result["status"] == "unknown":
             print("Insufficient evidence to confirm the build result.")
         elif result.get("code"):
@@ -561,6 +574,7 @@ class Terminal:
         for entry in result.get("runs", []):
             print(
                 entry["run"],
+                entry.get("target", "-"),
                 entry["evr"],
                 entry["builder"],
                 entry.get("code", entry["status"]),
@@ -632,7 +646,11 @@ def dispatch(args, ui, parsers):
                 args.mode = "hsh-rebuild"
         return attempts.build(args, ui)
     if op == "diagnose" and args.log is not None:
-        if not args.log or getattr(args, "run", None) is not None:
+        if (
+            not args.log
+            or args.target is not None
+            or getattr(args, "run", None) is not None
+        ):
             raise Problem("arguments", "needs_input", next="--log FILE")
         return diagnose(args, ui)
     return details(args, ui)
