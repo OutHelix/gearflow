@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.5 — 2026-12-30
+
+- Report additional missing Maven artifacts, including optional dependencies,
+  parent and import POMs, and annotation processors. Avoid stale matches when
+  comparing failure details across attempts.
+- Add `--brief` to `gearflow ml status`, `build` and `diagnose`. Summarize
+  Maven Surefire failures by test site without changing saved build records,
+  hasher selection or exit codes.
+- Streamline local package rebuilds and repeated diagnostics in the
+  alt-package-update skill while preserving branch-specific repositories.
+
 ## 0.1.4 — 2026-12-30
 
 - Reuse a compatible hasher environment when switching between an explicit
