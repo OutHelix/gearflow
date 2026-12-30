@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3 — 2026-12-30
+
+- Keep local RPMs and SRPMs in separate repositories for each ALT branch
+  while sharing one hasher workdir. Sisyphus keeps the existing repository.
+  Rebuild local dependencies for other branches once with the same target.
+- Show the saved target in runs, diagnose and explain. Use --target p11
+  to filter history or select the latest p11 attempt in both CLI and ML.
+- Find test failures and compiler errors beyond the last 120 log lines.
+  Show the cause and failing test count when available.
+
 ## 0.1.2 — 2026-12-30
 
 - Run `gearflow build --target p11` or `gearflow ml build --target p11`
