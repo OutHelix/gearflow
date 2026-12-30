@@ -191,6 +191,68 @@ echo 'sisyphus_check: passed'
                 target,
             )
 
+    def test_explicit_and_default_share_environment(self):
+        self.staged()
+        self.env["HOME"] = str(self.tool_dir)
+        self.env.pop("GEARFLOW_PROFILE")
+        profiles = self.tool_dir / ".hasher"
+        parts = profiles / "parts"
+        parts.mkdir(parents=True)
+        config = profiles / "config"
+        main = profiles / "sources.list"
+        extra = parts / "extra.list"
+        self.tool("apt-config", 'cat "$2"')
+        self.tool(
+            "hsh",
+            'mkdir -p "$GEARFLOW_WORKDIR/chroot/usr"\n'
+            'touch "$GEARFLOW_WORKDIR/chroot/usr"\n'
+            'echo "sisyphus_check: passed"',
+        )
+        for branch in ("sisyphus", "p11", "c10f2"):
+            with self.subTest(branch=branch):
+                self.env["TARGET_BRANCH"] = branch
+                apt = profiles / ("apt.conf." + branch)
+                config.write_text(f'apt_config="$HOME/.hasher/{apt.name}"\n')
+                apt.write_text(
+                    f'Dir::Etc::SourceList "{main}";\nDir::Etc::SourceParts "{parts}";\n'
+                )
+                main.write_text(
+                    f"rpm https://example.invalid {branch}/x86_64 classic\n"
+                )
+                extra.write_text(
+                    f"rpm https://example.invalid {branch}/noarch classic\n"
+                )
+                args = ("build", "--target", branch)
+                self.assertEqual(self.ml(*args)["builder"], "hsh")
+                for path in (config, apt, main, extra):
+                    os.utime(path, (100, 100))
+                self.assertEqual(self.ml("build")["builder"], "hsh-rebuild")
+                self.assertEqual(self.ml(*args)["builder"], "hsh-rebuild")
+
+        for file, suffix in (
+            (main, " updates"),
+            (extra, " updates"),
+            (apt, '\nAPT::Get::Assume-Yes "true";'),
+            (config, "\ndef_target=i586"),
+        ):
+            with self.subTest(file=file):
+                file.write_text(file.read_text().rstrip() + suffix + "\n")
+                os.utime(file, (100, 100))
+                self.assertEqual(self.ml("build")["builder"], "hsh")
+                self.assertEqual(self.ml(*args)["builder"], "hsh-rebuild")
+        extra.unlink()
+        self.assertEqual(self.ml(*args)["builder"], "hsh")
+        self.assertEqual(self.ml("build")["builder"], "hsh-rebuild")
+        # A nested APT configuration must use the resolved paths from apt-config.
+        (profiles / "dump").write_text(apt.read_text())
+        self.tool("apt-config", 'cat "$HOME/.hasher/dump"')
+        apt.write_text(f'Dir::Etc {{ SourceList "{main}"; SourceParts "{parts}"; }};\n')
+        self.assertEqual(self.ml("build")["builder"], "hsh")
+        self.assertEqual(self.ml(*args)["builder"], "hsh-rebuild")
+        extra.write_text(main.read_text())
+        self.assertEqual(self.ml(*args)["builder"], "hsh")
+        self.assertEqual(self.ml("build")["builder"], "hsh-rebuild")
+
     def test_build_target_retry_preserves_profile(self):
         self.staged()
         self.env["HOME"] = str(self.tool_dir)

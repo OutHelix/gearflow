@@ -187,27 +187,50 @@ def metadata(root, env=None, check_rules=True):
 
 
 def build_profile(target):
-    """Choose one hasher profile and fingerprint the sources used by its aptbox."""
+    """Resolve an explicitly selected hasher profile."""
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", target):
         raise Problem("invalid_target", "needs_input", next="--target p11")
     path = Path.home() / ".hasher" / ("apt.conf." + target)
     if not path.is_file():
         raise Problem("missing_profile", target=target, evidence=str(path))
+    return path
+
+
+def profile_digest(path, hasher_config, target=None):
+    """Fingerprint the same inputs whether hsh or Gearflow selects the profile."""
     contents = path.read_text()
-    if not re.search(
+    if target and not re.search(
         r'(?im)(?:^|[;{])\s*(?:(?:Dir|Etc)::)*Source(?:List|Parts)\s+"', contents
     ):
         raise Problem("invalid_profile", target=target, evidence=str(path))
-    try:
-        dump = execute("/", "apt-config", "-c", str(path), "dump")
-    except FileNotFoundError:
-        raise Problem("missing_tool", evidence="apt-config") from None
-    if dump.returncode:
-        raise Problem("invalid_profile", target=target, evidence=str(path))
-    values = {
-        k.lower(): v
-        for k, v in re.findall(r'(?m)^([\w:.-]+)\s+"([^"]*)";', dump.stdout)
-    }
+
+    def settings(text):
+        return {
+            k.lower(): v for k, v in re.findall(r'(?m)^([\w:.-]+)\s+"([^"]*)";', text)
+        }
+
+    # Simple absolute overrides need no subprocess for the default profile.
+    # Let APT resolve nested settings, defaults and includes. Explicit targets
+    # always go through APT for validation before overriding hasher.
+    values = settings(contents)
+    if target or not (
+        all(
+            values.get("dir::etc::source" + key, "").startswith("/")
+            for key in ("list", "parts")
+        )
+        and all(
+            re.fullmatch(r'[\w:.-]+\s+"[^"\\]*";', line)
+            for line in contents.splitlines()
+            if line.strip()
+        )
+    ):
+        try:
+            dump = execute("/", "apt-config", "-c", str(path), "dump")
+        except FileNotFoundError:
+            raise Problem("missing_tool", evidence="apt-config") from None
+        if dump.returncode:
+            raise Problem("invalid_profile", target=target, evidence=str(path))
+        values = settings(dump.stdout)
     base = Path(values.get("dir", "/")) / values.get("dir::etc", "/etc/apt")
     main = values.get("dir::etc::sourcelist")
     parts = values.get("dir::etc::sourceparts", "sources.list.d")
@@ -215,10 +238,15 @@ def build_profile(target):
     if parts and parts not in ("-", "/dev/null"):
         files.extend(sorted((base / parts).glob("*.list")))
     sources = []
+    has_rpm = False
     for source in files:
         if not source.is_file():
             raise Problem("missing_sources", target=target, evidence=str(source))
-        for line in source.read_text().splitlines():
+        body = source.read_text()
+        sources.append((str(source), body))
+        if not target:
+            continue
+        for line in body.splitlines():
             line = line.partition("#")[0].strip()
             if not line.startswith(("rpm ", "rpm\t")):
                 continue
@@ -226,10 +254,10 @@ def build_profile(target):
             suites = "/".join(fields[1:3]).lower().split("/")
             if target.lower() not in suites:
                 raise Problem("profile_mismatch", target=target, evidence=str(source))
-            sources.append(line)
-    if not sources:
+            has_rpm = True
+    if target and not has_rpm:
         raise Problem("missing_sources", target=target, evidence=str(path))
-    return str(path), digest([contents, sources])
+    return digest([hasher_config, str(path.resolve()), contents, sources])
 
 
 def hasher(target=None):
@@ -266,12 +294,12 @@ def hasher(target=None):
             else os.uname().machine
         )
     if target is not None:
-        apt, sources = build_profile(target)
+        apt = build_profile(target)
         return dict(
             profile=target,
-            apt_config=apt,
+            apt_config=str(apt),
             workdir=str(path.resolve()),
-            config=digest([text, apt, sources]),
+            config=profile_digest(apt, text, target),
             **overrides,
         )
     apt = literal("apt_config")
@@ -287,11 +315,14 @@ def hasher(target=None):
             raise Problem("profile_mismatch", profile=observed, configured=profile)
         profile = observed
     apt_path = Path(apt).expanduser() if apt else None
-    stamp = apt_path.stat().st_mtime_ns if apt_path and apt_path.is_file() else None
+    if apt_path and apt_path.is_absolute() and apt_path.is_file():
+        fingerprint = profile_digest(apt_path, text)
+    else:
+        fingerprint = digest([text, None, profile])
     return dict(
         profile=profile or "unknown",
         workdir=str(path.resolve()),
-        config=digest([text, stamp, profile]),
+        config=fingerprint,
         **overrides,
     )
 
