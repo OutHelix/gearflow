@@ -12,7 +12,15 @@ CLI для сопровождающих пакеты ALT Linux. Проверяе
 gearflow build --target p11
 ```
 
-Команда использует `~/.hasher/apt.conf.p11` только на эту сборку. Git-ветка, spec и `~/.hasher/config` остаются прежними. Для агента есть `gearflow ml build --target p11`.
+Команда использует `~/.hasher/apt.conf.p11` только на эту сборку. RPM и SRPM для p11 остаются в `~/hasher/repo.p11`, для c10f2 — в `~/hasher/repo.c10f2`. Sisyphus по-прежнему использует `~/hasher/repo`. Собирайте зависимость и потребителя с одним и тем же бранчем. Git-ветка, spec и `~/.hasher/config` остаются прежними. Для агента есть `gearflow ml build --target p11`.
+
+В истории виден бранч каждой попытки. Для последней сборки p11 достаточно одной команды из примеров ниже.
+
+```bash
+gearflow runs --target p11
+gearflow diagnose last --target p11
+gearflow ml explain last --target p11
+```
 
 Фрагменты двух офлайн-прогонов с подменами ALT-инструментов приведены ниже. Временный корень журналов сокращён до `…`. По умолчанию файлы хранятся в `~/alt_work/logs/<пакет>/`, путь задаёт `GEARFLOW_LOG_ROOT`. Для автоматического выбора hsh-rebuild в тесте задан известный профиль. См. [профиль, ограничения и протокол](docs/workflow.md).
 

@@ -46,11 +46,13 @@ logs_dir="$HOME/alt_work/logs/$package"
 mkdir -p -- "$logs_dir" || exit 1
 builder=hsh
 branch=p10
+repo=repo.$branch
+if [ "$branch" = sisyphus ]; then repo=repo; fi
 log="$logs_dir/0001-$package-1.0.0-alt1-$builder.log"
 (
     set -o noclobber -o pipefail
     : >"$log" || exit 1
-    gear --tree-ish="$snapshot" --hasher -- "$builder" --apt-config="$HOME/.hasher/apt.conf.$branch" \
+    gear --tree-ish="$snapshot" --hasher -- "$builder" --repo="$repo" --apt-config="$HOME/.hasher/apt.conf.$branch" \
         --no-sisyphus-check=gpg -v --mountpoints=/proc 2>&1 | tee -a "$log" >/dev/null
 )
 rc=$?
