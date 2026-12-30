@@ -68,6 +68,8 @@ def same_failure(current, previous):
     if (
         current.get("status") not in ("blocked", "error")
         or current.get("status") != previous.get("status")
+        or current.get("maven_remaining")
+        or previous.get("maven_remaining")
         or not current.get("evidence")
         or not isinstance(previous.get("evidence"), list)
     ):
@@ -86,6 +88,7 @@ def same_failure(current, previous):
             result.get("module"),
             result.get("symbol"),
             evidence,
+            result.get("maven_errors"),
             sorted(result.get("files", [])),
         )
 
@@ -268,6 +271,57 @@ def focus(lines, result, limit):
     return max(0, len(lines) - limit)
 
 
+def maven_details(lines, evidence):
+    """Report exact unresolved coordinates from the tail, without inferring an RPM."""
+    items = {}
+    coordinate = r"(?:[\w.+-]+:){3,4}[\w.+-]+"
+    project = False
+    for line in lines:
+        if not line.startswith(("[ERROR]", "[FATAL]")):
+            continue
+        if "Could not resolve dependencies for project " in line:
+            project = True
+        if project and (
+            dep := re.fullmatch(
+                rf"\[ERROR\]\s+dependency:\s+({coordinate})\s+\(([\w.-]+\??)\)", line
+            )
+        ):
+            item = f"{dep[1]} ({dep[2]})"
+            if not any(item in excerpt for excerpt in evidence):
+                items[item] = None
+            continue
+        if match := re.match(
+            r"\[(?:ERROR|FATAL)\]\s+Non-resolvable (parent|import) POM\b", line
+        ):
+            kind = match[1]
+        elif line.startswith("[ERROR] Failed to execute goal ") and (
+            "Resolution of annotationProcessorPath dependencies failed:" in line
+        ):
+            kind = "annotationProcessorPath"
+        else:
+            continue
+        if artifact := re.search(
+            rf"The following artifacts could not be resolved: ({coordinate}) \(absent\)",
+            line,
+        ):
+            if not any(
+                kind in excerpt and artifact[1] + " (absent)" in excerpt
+                for excerpt in evidence
+            ):
+                items[f"{kind} {artifact[1]}"] = None
+    if not items:
+        return {}
+    shown = []
+    for item in items:
+        if len(shown) == 10 or len(item) > 240:
+            break
+        shown.append(item)
+    result = {"maven_errors": shown}
+    if len(shown) < len(items):
+        result["maven_remaining"] = len(items) - len(shown)
+    return result
+
+
 def maven_error(context, failure):
     project = None
     compiler = None
@@ -357,6 +411,10 @@ def analyze_lines(lines, rc=None, limit=8, offset=0):
                 extra["module"] = match[1]
                 break
         evidence = list(dict.fromkeys(brief(s) for s in evidence if s))[:3]
+        if code == "maven_dependency" or (
+            where == "build" and extra.get("cause_unknown")
+        ):
+            extra.update(maven_details(context, evidence))
         return dict(
             status=status, code=code, phase=where, **facts, evidence=evidence, **extra
         )
@@ -518,7 +576,10 @@ def analyze_lines(lines, rc=None, limit=8, offset=0):
         return dict(status="ok", rc=rc, rpms=len(binaries) or None)
     if rc:
         return failure(
-            "build_failed", phase(lines), *useful_context(context), cause_unknown=True
+            "build_failed",
+            phase(lines),
+            *useful_context(context),
+            cause_unknown=True,
         )
     return failure("unknown", phase(lines), *useful_context(context), status="unknown")
 

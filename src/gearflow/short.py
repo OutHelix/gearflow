@@ -334,12 +334,25 @@ def details(args, ui):
         updated = analyze(log, saved["rc"], limit=120, metadata=item)
         if updated["status"] in ("error", "blocked"):
             result = updated
-            if (
-                saved.get("evidence") == updated.get("evidence")
-                and saved.get("code") == updated.get("code")
-                and "same_as" in saved
-            ):
-                result["same_as"] = saved["same_as"]
+    # Version 0.1.4 saved a null offset even for unresolved Maven failures.
+    # Enrich those records from the bounded tail, without rescanning the file.
+    elif (
+        item.get("diagnostic_offset") is None
+        and saved.get("cause_unknown")
+        and saved.get("phase") == "build"
+        and not saved.get("maven_errors")
+        and log.is_file()
+    ):
+        from .diagnostics import maven_details
+
+        result.update(maven_details(tail(log), saved.get("evidence") or []))
+    if "same_as" in saved:
+        from .diagnostics import same_failure
+
+        if same_failure(result, saved):
+            result["same_as"] = saved["same_as"]
+        else:
+            result.pop("same_as", None)
     result.update(
         run=item["run"],
         package=item["snapshot"]["package"],
