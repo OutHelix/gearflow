@@ -14,9 +14,12 @@ class RepositoryTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="gearflow test ")
         self.addCleanup(self.directory.cleanup)
         self.repo = Path(self.directory.name)
+        home = tempfile.TemporaryDirectory(prefix="gearflow-home-")
+        self.addCleanup(home.cleanup)
         self.env = os.environ.copy()
         self.env.update(
             {
+                "HOME": home.name,
                 "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_CONFIG_GLOBAL": os.devnull,
                 "GEARFLOW_PYTHON": sys.executable,
@@ -24,6 +27,12 @@ class RepositoryTest(unittest.TestCase):
             }
         )
         for name in (
+            "GEARFLOW_PROFILE",
+            "GEARFLOW_WORKDIR",
+            "TARGET_BRANCH",
+            "APT_CONFIG",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
             "GIT_DIR",
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
