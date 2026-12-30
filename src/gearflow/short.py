@@ -214,6 +214,9 @@ def register(commands, machine=False):
         parsers[name].add_argument(
             "--target", metavar="BRANCH", help="filter saved attempts by ALT branch"
         )
+    if machine:
+        for name in ("status", "build", "diagnose"):
+            parsers[name].add_argument("--brief", action="store_true")
     return parsers
 
 
@@ -360,7 +363,7 @@ def details(args, ui):
         builder=item["builder"],
         builder_reason=item.get("builder_reason"),
     )
-    if args.command == "explain" or ui:
+    if args.command == "explain" or ui or getattr(args, "brief", False):
         result["log"] = str(log)
     if args.command == "explain" or result.get("files"):
         source = getattr(args, "source", None) or (
@@ -715,7 +718,18 @@ def run(args=None, argv=None):
             args = parser.parse_args(argv or ["info"])
             if args.command == "task":
                 op = "task " + args.action
+        brief_mode = machine and getattr(args, "brief", False)
+        include_log = getattr(args, "log_path", False)
+        if brief_mode and op == "build":
+            args.log_path = True
         answer = dispatch(args, ui, parsers)
+        if brief_mode and (op != "status" or not args.offset):
+            from .retry import brief_reply
+
+            log = answer.get("log") or getattr(args, "log", None)
+            answer = brief_reply(op, answer, log)
+            if not include_log:
+                answer.pop("log", None)
     except Problem as exc:
         answer = exc.result
     except (KeyboardInterrupt, EOFError):

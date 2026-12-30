@@ -61,6 +61,8 @@ def check(binary):
         assert run("--version").stdout.startswith("gearflow ")
         assert "build" in json.loads(run("ml", "info").stdout)["operations"]
         assert "--target" in json.loads(run("ml", "info", "build").stdout)["params"]
+        for op in ("build", "status", "diagnose"):
+            assert "--brief" in json.loads(run("ml", "info", op).stdout)["params"]
         assert "--target" in run("build", "--help").stdout
         assert "-m" in json.loads(run("ml", "info", "task", "list").stdout)["params"]
         assert "ID" in json.loads(run("ml", "info", "task", "errors").stdout)["params"]
@@ -131,6 +133,12 @@ def check(binary):
             section = json.loads(run("ml", "spec", "--section", "build").stdout)
             assert section["lines"] == [[4, "%build"], [5, "true"]]
             build = json.loads(run("ml", "build").stdout)
+            assert build["rpms"] == 1
+            assert json.loads(run("ml", "status", "--brief").stdout)["index"] > 0
+            assert (
+                json.loads(run("ml", "diagnose", "last", "--brief").stdout)["rc"] == 0
+            )
+            build = json.loads(run("ml", "build", "--brief").stdout)
             assert build["rpms"] == 1
             assert json.loads(run("ml", "diagnose", "last").stdout)["rc"] == 0
             history = json.loads(run("ml", "runs", "--package", "demo").stdout)
