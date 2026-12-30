@@ -256,6 +256,15 @@ def hasher(target=None):
     path = Path(work).expanduser()
     if not path.is_absolute() or "$" in work or chr(96) in work:
         raise Problem("unknown_workdir", "needs_input", next="GEARFLOW_WORKDIR")
+    # hasher's separate output settings take precedence over --repo.
+    overrides = {}
+    if re.search(r"(?m)^\s*(?:export\s+)?repo_(?:bin|src)=", text):
+        arch = literal("target") or literal("def_target") or os.uname().machine
+        overrides["repo_arch"] = (
+            arch
+            if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", arch)
+            else os.uname().machine
+        )
     if target is not None:
         apt, sources = build_profile(target)
         return dict(
@@ -263,6 +272,7 @@ def hasher(target=None):
             apt_config=apt,
             workdir=str(path.resolve()),
             config=digest([text, apt, sources]),
+            **overrides,
         )
     apt = literal("apt_config")
     profile = os.environ.get("GEARFLOW_PROFILE", "")
@@ -282,6 +292,7 @@ def hasher(target=None):
         profile=profile or "unknown",
         workdir=str(path.resolve()),
         config=digest([text, stamp, profile]),
+        **overrides,
     )
 
 

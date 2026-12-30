@@ -255,7 +255,7 @@ def status(args, ui=None):
     return result
 
 
-def stamp(work):
+def stamp(work, repo):
     # External hsh invocations recreate the root or touch the build inputs,
     # package database and output directories. Fail closed on missing chroot.
     if not (work / "chroot/usr").is_dir() or (work / "chroot").is_symlink():
@@ -271,7 +271,7 @@ def stamp(work):
         "chroot/usr/src/RPM/SPECS",
         "chroot/usr/src/RPM/BUILD",
         "chroot/var/lib/rpm",
-        "repo",
+        repo,
         "aptbox",
         "aptbox/apt-get",
         "aptbox/etc/apt/sources.list",
@@ -368,7 +368,6 @@ def build(args, ui=None):
         raise Problem("unsafe_path", evidence=str(work))
     marker = state_dir() / ("hasher-" + digest(str(work)) + ".json")
     with lock(marker), workdir_lock(work):
-        before = stamp(work)
         key = {
             k: data[k]
             for k in (
@@ -381,6 +380,18 @@ def build(args, ui=None):
                 "workdir",
             )
         }
+        # Both mkaptbox and the RPM/SRPM output paths follow --repo.
+        # Include it in the key to invalidate pre-isolation aptboxes.
+        target = data["target"].lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", target):
+            raise Problem("invalid_target", "needs_input", next="--target p11")
+        if target != "sisyphus":
+            repo = work / ("repo." + target)
+            if repo.is_symlink():
+                raise Problem("unsafe_path", evidence=str(repo))
+            key["repo"] = str(repo)
+        repo_name = key.get("repo", "repo")
+        before = stamp(work, repo_name)
         why = full_build_reason(read(marker), key, before)
         reuse = why is None
         if args.mode == "hsh-rebuild" and not reuse:
@@ -418,6 +429,15 @@ def build(args, ui=None):
             "--no-wait-lock",
         ]
         cmd.extend(HSH_OPTIONS)
+        if "repo" in key:
+            cmd.append("--repo=" + key["repo"])
+            if data.get("repo_arch"):
+                cmd.extend(
+                    [
+                        "--repo-bin=" + str(repo / data["repo_arch"] / "RPMS.hasher"),
+                        "--repo-src=" + str(repo / "SRPMS.hasher"),
+                    ]
+                )
         if builder == "hsh":
             cmd.append("--lazy-cleanup")
             if args.target:
@@ -467,7 +487,7 @@ def build(args, ui=None):
                 result["same_as"] = previous["run"]
         item["result"] = result
         save(path.with_suffix(".json"), item)
-        after = stamp(work)
+        after = stamp(work, repo_name)
         if (
             after
             and (reuse or before != after)
