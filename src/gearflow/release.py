@@ -25,7 +25,7 @@ from .operations import (
     save,
     state_dir,
 )
-from .snapshot import SHELL, changes, checkpoint, inspect
+from .snapshot import SHELL, changes, checkpoint, inspect, valid_layout
 
 
 def update(args, ui):
@@ -423,24 +423,7 @@ def push_snapshot(root, item, progress, journal, args, ui):
         if not args.yes and not progress.get("pushed"):
             ui.confirm(root)
     if not progress.get("commit"):
-        if execute(
-            root,
-            "bash",
-            "-c",
-            """
-source "$1"
-if resume_state_exists; then
-    load_resume_state
-    RELEASE="$RESUME_RELEASE"
-    check_resume_metadata
-else
-    validate_altlinux_layout .gear/rules "$2"
-fi
-""",
-            "gearflow",
-            str(SHELL),
-            expected["spec"],
-        ).returncode:
+        if not valid_layout(root, expected):
             raise Problem("invalid_layout")
         if change["staged"]:
             if git(root, "rev-parse", "--verify", "refs/tags/" + tag, optional=True):

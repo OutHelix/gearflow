@@ -399,3 +399,45 @@ def inspect(root, tracked=False, write=False, target=None):
     elif not tracked and change["tracked"] and not change["staged"]:
         reason = "unstaged_changes"
     return data, change, reason
+
+
+def existing_legacy(root, expected):
+    """Allow a rebuild in place, never a new or relocated legacy package."""
+    if expected.get("layout") != "legacy" or expected.get("saved"):
+        return False
+    head = expected["head"]
+    if git(root, "diff", "--cached", "--name-only", head, "--", ".gear/rules"):
+        return False
+    try:
+        with private_index(root) as env:
+            git(root, "read-tree", head, env=env)
+            old = metadata(root, env)
+    except Problem:
+        return False
+    return all(old[k] == expected[k] for k in ("layout", "package", "spec"))
+
+
+def valid_layout(root, expected):
+    if existing_legacy(root, expected):
+        return True
+    return (
+        execute(
+            root,
+            "bash",
+            "-c",
+            """
+source "$1"
+if resume_state_exists; then
+    load_resume_state
+    RELEASE="$RESUME_RELEASE"
+    check_resume_metadata
+else
+    validate_altlinux_layout .gear/rules "$2"
+fi
+""",
+            "gearflow",
+            str(SHELL),
+            expected["spec"],
+        ).returncode
+        == 0
+    )

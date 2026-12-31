@@ -4,6 +4,39 @@ from tests.test_short import ShortFixture
 
 
 class ReleaseTests(ShortFixture):
+    def legacy_package(self, path, existing):
+        remote = self.local_remote()
+        self.git("mv", "altlinux/demo.spec", path)
+        self.write(".gear/rules", f"spec: {path}\ntar: .\n")
+        self.git("add", ".gear/rules")
+        if existing:
+            self.commit()
+            self.write("source.txt", "patched\n")
+            self.git("add", "source.txt")
+        self.tool("gear", 'shift 3; exec "$@"')
+        return remote
+
+    def test_existing_legacy_publish(self):
+        remote = self.legacy_package(".gear/demo.spec", True)
+        run = self.ml("build")["run"]
+        self.ml("publish", "--gitery-only", "--run", run)
+        self.assertTrue((remote / "refs/tags/1.0-alt1").exists())
+
+    def test_legacy_with_changed_rules_is_not_grandfathered(self):
+        self.legacy_package("demo.spec", True)
+        self.write(".gear/rules", "spec: demo.spec\ntar: . name=demo\n")
+        self.git("add", ".gear/rules")
+        run = self.ml("build")["run"]
+        result = self.ml("publish", "--gitery-only", "--run", run, exit_code=3)
+        self.assertEqual(result["code"], "invalid_layout")
+
+    def test_new_legacy_blocked(self):
+        remote = self.legacy_package("demo.spec", False)
+        run = self.ml("build")["run"]
+        result = self.ml("publish", "--gitery-only", "--run", run, exit_code=3)
+        self.assertEqual(result["code"], "invalid_layout")
+        self.assertFalse((remote / "refs/heads/sisyphus").exists())
+
     def test_real_store_tags_stages_tags_but_leaves_the_spec_unstaged(self):
         self.update_package()
         self.tool(
