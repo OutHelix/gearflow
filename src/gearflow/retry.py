@@ -129,3 +129,77 @@ def brief_reply(op, answer, log=None):
             data["plugin_or_dependency"] = match[1]
             del data["evidence"]
     return data
+
+
+def delta_reply(current, previous):
+    """Project complete comparable failures without mutating either build record."""
+    old = previous["result"]
+    if any(
+        r.get("status") not in ("error", "blocked")
+        or r.get("remaining")
+        or not r.get("evidence")
+        or r.get("maven_remaining")
+        or r.get("cause_unknown")
+        for r in (old, current)
+    ):
+        return current
+    base = previous["run"]
+    # A generic wrapper can hide distinct test failures. Keep its evidence.
+    if current.get("code") == "build_failed":
+        return current
+    if current.get("same_as") == base and all(
+        current.get(k) == old.get(k)
+        for k in current.keys() | old.keys()
+        if k not in ("same_as", "evidence", "files")
+    ):
+        return {
+            k: current[k]
+            for k in ("status", "code", "phase", "rc", "same_as")
+            if k in current
+        }
+
+    if current.get("code") != old.get("code") or current.get("phase") != old.get(
+        "phase"
+    ):
+        return dict(current, previous=base)
+    if current.get("code") == "unpackaged":
+        before, after = old.get("files", []), current.get("files", [])
+        omit = {"files", "count", "evidence"}
+    elif (
+        current.get("code") == "maven_dependency"
+        and all(
+            isinstance(r.get("dependency"), str)
+            and isinstance(r.get("scope"), str)
+            and isinstance(r["evidence"], list)
+            and len(r["evidence"]) == 2
+            and isinstance(r.get("maven_errors", []), list)
+            for r in (old, current)
+        )
+        and old["evidence"][0] == current["evidence"][0]
+    ):
+
+        def artifacts(r):
+            return [r["dependency"] + " (" + r["scope"] + ")"] + r.get(
+                "maven_errors", []
+            )
+
+        before, after = artifacts(old), artifacts(current)
+        omit = {"dependency", "scope", "maven_errors", "evidence"}
+    else:
+        return dict(current, previous=base)
+    if (
+        all(
+            isinstance(items, list) and all(isinstance(v, str) for v in items)
+            for items in (before, after)
+        )
+        and set(before) & set(after)
+        and set(before) != set(after)
+    ):
+        reply = {k: v for k, v in current.items() if k not in omit}
+        reply.update(
+            previous=base,
+            added=[x for x in after if x not in before],
+            removed=[x for x in before if x not in after],
+        )
+        return reply
+    return dict(current, previous=base)

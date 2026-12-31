@@ -18,6 +18,7 @@ class ReleaseTests(ShortFixture):
 
     def test_existing_legacy_publish(self):
         remote = self.legacy_package(".gear/demo.spec", True)
+        self.assertNotIn("publish_blocker", self.ml("preflight"))
         run = self.ml("build")["run"]
         self.ml("publish", "--gitery-only", "--run", run)
         self.assertTrue((remote / "refs/tags/1.0-alt1").exists())
@@ -26,6 +27,7 @@ class ReleaseTests(ShortFixture):
         self.legacy_package("demo.spec", True)
         self.write(".gear/rules", "spec: demo.spec\ntar: . name=demo\n")
         self.git("add", ".gear/rules")
+        self.assertEqual(self.ml("preflight")["publish_blocker"], "invalid_layout")
         run = self.ml("build")["run"]
         result = self.ml("publish", "--gitery-only", "--run", run, exit_code=3)
         self.assertEqual(result["code"], "invalid_layout")

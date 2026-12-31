@@ -4,6 +4,7 @@ import re
 import shlex
 import shutil
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from .build import HSH_OPTIONS, BuildInterrupted, open_build_log, run_build_command
@@ -25,7 +26,7 @@ from .operations import (
     state_dir,
     workdir_lock,
 )
-from .snapshot import indexed_spec, inspect, private_index, source_name
+from .snapshot import indexed_spec, inspect, private_index, source_name, valid_layout
 
 
 def allocate(package):
@@ -322,14 +323,20 @@ def full_build_reason(saved, key, before):
     return None
 
 
-def build(args, ui=None):
+def build(args, ui=None, *, preflight=False):
     import fcntl
 
     root = repository(args.directory)
     tracked = False
     if ui:
         tracked = ui.select(root, args)
-    data, change, reason = inspect(root, tracked, write=True, target=args.target)
+    data, change, reason = inspect(
+        root,
+        tracked,
+        write=not preflight,
+        target=args.target,
+        validate_profile=preflight,
+    )
     skipped = ([] if tracked else change["tracked"]) + change["untracked"]
     if reason:
         paths = change["conflicts"] or change["tracked"]
@@ -369,7 +376,9 @@ def build(args, ui=None):
     if work == root or work in root.parents:
         raise Problem("unsafe_path", evidence=str(work))
     marker = state_dir() / ("hasher-" + digest(str(work)) + ".json")
-    with lock(marker), workdir_lock(work):
+    # Preview the same plan without reserving or creating a workdir.
+    marker_guard = nullcontext() if preflight else lock(marker)
+    with marker_guard, nullcontext() if preflight else workdir_lock(work):
         key = {
             k: data[k]
             for k in (
@@ -409,6 +418,35 @@ def build(args, ui=None):
             # execvp may silently fall through to a different PATH entry
             # when the selected program has a missing shebang interpreter.
             executables[name] = str(Path(executable).absolute())
+        if preflight:
+            plan = {
+                k: data[k]
+                for k in (
+                    "package",
+                    "evr",
+                    "spec",
+                    "layout",
+                    "head",
+                    "branch",
+                    "profile",
+                    "target",
+                    "checkpoint",
+                )
+            }
+            plan.update(
+                builder=builder,
+                builder_reason=why,
+                index=len(change["staged"]),
+                worktree=len(change["tracked"]),
+                untracked=len(change["untracked"]),
+            )
+            if not valid_layout(root, data):
+                plan["publish_blocker"] = "invalid_layout"
+            if data["profile"] == "unknown":
+                plan["warning"] = "unknown_profile"
+            if skipped:
+                plan.update(skipped=skipped[:5], skipped_count=len(skipped))
+            return plan
         oid = data["head"]
         if data["tree"] != git(root, "rev-parse", oid + "^{tree}"):
             oid = git(
@@ -512,7 +550,16 @@ def build(args, ui=None):
             elif not reuse and before == after:
                 invalid = "unverified_chroot"
             save(marker, dict(key=key, invalid=invalid))
-        answer = dict(run=run, builder=builder, **result)
+        reply = result
+        if (
+            getattr(args, "delta", False)
+            and previous
+            and previous["snapshot"].get("config") == data["config"]
+        ):
+            from .retry import delta_reply
+
+            reply = delta_reply(result, previous)
+        answer = dict(run=run, builder=builder, **reply)
         if args.target:
             answer["target"] = args.target
             if ui and data["branch"] != args.target:
@@ -529,7 +576,7 @@ def build(args, ui=None):
             answer["publish_blocker"] = "unstaged_changes"
         if skipped:
             answer.update(skipped=skipped[:5], skipped_count=len(skipped))
-        if result.get("files"):
+        if reply.get("files"):
             command = ("gearflow explain " if ui else "gearflow ml explain ") + run
             answer.update(page(result["files"], command=command))
         if len(skipped) > 5:

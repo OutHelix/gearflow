@@ -152,6 +152,14 @@ def register(commands, machine=False):
             p.add_argument(
                 "--version", action="version", version=f"%(prog)s {__version__}"
             )
+    if machine:
+        check = add("preflight", "check the staged build without starting hasher")
+        check.add_argument("directory", nargs="?", default=".", metavar="DIR")
+        check.add_argument("--target", metavar="BRANCH")
+        check.add_argument(
+            "--mode", choices=["auto", "hsh", "hsh-rebuild"], default="auto"
+        )
+        check.set_defaults(guard_unstaged=True)
     paging(parsers["status"])
     p = parsers["build"]
     p.add_argument(
@@ -164,6 +172,11 @@ def register(commands, machine=False):
     group.add_argument("--staged", action="store_true", help="build only the index")
     if machine:
         p.add_argument("--log-path", action="store_true")
+        p.add_argument(
+            "--delta",
+            action="store_true",
+            help="compare with the last compatible failure",
+        )
         p.add_argument(
             "--guard-unstaged",
             action="store_true",
@@ -263,7 +276,7 @@ def info(parsers, op, topic=None):
         if action.choices:
             value += " " + "|".join(action.choices)
         params.append(value)
-    codes = CODES.get(op, "")
+    codes = CODES.get("build" if op == "preflight" else op, "")
     if op == "build":
         codes += " launch_failed invalid_record io_error timeout " + CODES["diagnose"]
     return dict(operation=op, params=params, codes=codes.split())
@@ -669,6 +682,8 @@ def dispatch(args, ui, parsers):
 
         args.machine = ui is None
         return task_operation(args, ui)
+    if op == "preflight":
+        return attempts.build(args, preflight=True)
     if op == "status":
         return attempts.status(args, ui)
     if op in ("publish", "update"):

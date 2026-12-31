@@ -116,3 +116,83 @@ class RetryTests(ShortFixture):
             "Executing(%build)\n[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\nerror: Bad exit status (%build)\n"
         )
         self.assertNotIn("surefire", self.ml("build", "--brief", exit_code=1))
+
+
+class PreflightDeltaTests(ShortFixture):
+    def test_preview_has_no_build_side_effects(self):
+        self.staged()
+        plan = self.ml("preflight")
+        self.assertEqual(plan["layout"], "altlinux")
+        self.assertEqual(plan["index"], 1)
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.logs.exists())
+        self.assertEqual(plan["builder"], self.ml("build")["builder"])
+        self.assertEqual(self.ml("preflight")["builder"], "hsh-rebuild")
+        self.write("source.txt", "unstaged")
+        self.assertEqual(self.ml("preflight", exit_code=3)["code"], "unchanged_index")
+
+    def test_delta_preserves_record(self):
+        self.staged()
+        fixture = self.tool_dir / "failure"
+        self.env.update(LOG_FIXTURE=str(fixture), GEARFLOW_TEST_BUILD_RC="1")
+
+        def attempt(*deps):
+            fixture.write_text(
+                "Executing(%build)\n[ERROR] Failed to execute goal on project demo: Could not resolve dependencies for project a:demo:jar:1\n"
+                + "".join(f"[ERROR] dependency: g:{d}:jar:1 (compile)\n" for d in deps)
+                + "error: Bad exit status (%build)\n"
+            )
+            return self.ml("build", "--delta", "--brief", "--log-path", exit_code=1)
+
+        a = attempt("a", "b")
+        self.assertIn("dependency", a)
+        b = attempt("b", "c")
+        self.assertEqual(b["previous"], a["run"])
+        self.assertEqual(b["added"], ["g:c:jar:1 (compile)"])
+        self.assertEqual(b["removed"], ["g:a:jar:1 (compile)"])
+        c = attempt("b", "c")
+        self.assertEqual(c["same_as"], b["run"])
+        self.assertIn("log", c)
+        self.assertNotIn("dependency", c)
+        full = self.ml("diagnose", c["run"], exit_code=1)
+        self.assertEqual(full["dependency"], "g:b:jar:1")
+        self.assertIn("maven_errors", full)
+
+    def test_preflight_validates_default_sources(self):
+        self.staged()
+        self.env["HOME"] = str(self.tool_dir)
+        profiles = self.tool_dir / ".hasher"
+        profiles.mkdir()
+        (profiles / "config").write_text(
+            'apt_config="$HOME/.hasher/apt.conf.sisyphus"\n'
+        )
+        self.assertEqual(self.ml("preflight", exit_code=3)["code"], "missing_profile")
+        self.tool("apt-config", 'cat "$2"')
+        (profiles / "apt.conf.sisyphus").write_text(
+            f'Dir::Etc::SourceList "{profiles}/sources";\n'
+        )
+        (profiles / "sources").write_text(
+            "rpm [alt] https://example.invalid p11/branch/x86_64 classic\n"
+        )
+        self.assertEqual(self.ml("preflight", exit_code=3)["code"], "profile_mismatch")
+        self.assertFalse(self.logs.exists())
+
+    def test_delta_files_and_truncated_diagnostics(self):
+        from gearflow.retry import delta_reply
+
+        old = dict(
+            status="blocked",
+            code="unpackaged",
+            phase="files",
+            evidence=["unpackaged"],
+            files=["/a", "/b"],
+        )
+        previous = dict(run="b1", result=old)
+        current = dict(old, files=["/a", "/c"])
+        result = delta_reply(current, previous)
+        self.assertEqual(result["added"], ["/c"])
+        self.assertEqual(result["removed"], ["/b"])
+        for attr in ("remaining", "maven_remaining", "cause_unknown"):
+            partial = dict(current, **{attr: 1})
+            self.assertEqual(delta_reply(partial, previous), partial)
+        self.assertEqual(delta_reply(dict(status="ok"), previous), dict(status="ok"))

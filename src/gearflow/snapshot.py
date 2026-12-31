@@ -260,7 +260,7 @@ def profile_digest(path, hasher_config, target=None):
     return digest([hasher_config, str(path.resolve()), contents, sources])
 
 
-def hasher(target=None):
+def hasher(target=None, *, validate_profile=False):
     """Only read literal assignments. Never source the user's shell config."""
     config = Path.home() / ".hasher/config"
     text = config.read_text(errors="replace") if config.is_file() else ""
@@ -316,7 +316,11 @@ def hasher(target=None):
         profile = observed
     apt_path = Path(apt).expanduser() if apt else None
     if apt_path and apt_path.is_absolute() and apt_path.is_file():
-        fingerprint = profile_digest(apt_path, text)
+        fingerprint = profile_digest(
+            apt_path, text, profile if validate_profile and profile else None
+        )
+    elif validate_profile and apt:
+        raise Problem("missing_profile", evidence=apt)
     else:
         fingerprint = digest([text, None, profile])
     return dict(
@@ -327,11 +331,11 @@ def hasher(target=None):
     )
 
 
-def inspect(root, tracked=False, write=False, target=None):
+def inspect(root, tracked=False, write=False, target=None, *, validate_profile=False):
     change = changes(root)
     saved = checkpoint(root)
     branch = git(root, "branch", "--show-current") or "detached"
-    profile = hasher(target)
+    profile = hasher(target, validate_profile=validate_profile)
     target = target or os.getenv("TARGET_BRANCH") or saved.get("branch", "sisyphus")
     head = git(root, "rev-parse", "--verify", "HEAD", optional=True)
     data = dict(
