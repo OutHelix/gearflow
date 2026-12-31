@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6 — 2026-12-31
+
+- Publish successful builds of existing legacy Gear packages when the package
+  name, spec location and Gear rules are preserved.
+- Preview a staged build with `gearflow ml preflight`, including profile and
+  builder checks, without launching or reserving hasher.
+- Add opt-in `ml build --delta` for repeated failures, Maven dependency
+  changes and unpackaged files. Keep complete diagnostics in saved runs.
+- Shorten the ALT packaging skill and document the retry workflow.
+
 ## 0.1.5 — 2026-12-30
 
 - Report additional missing Maven artifacts, including optional dependencies,
